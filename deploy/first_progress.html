@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>Arlo First Load</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de;
+    --done: #1f7a4d; --done-bg: #e3f3ea; --run: #8a5a00; --run-bg: #fdf0d5; --ready: #2457a6; --ready-bg: #e3ecfa;
+    --input: #8e2d6b; --input-bg: #f6e3ef; --later: #5d5d58; --later-bg: #ececea; --fail: #a32020; --fail-bg: #fae3e3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161615; --panel: #1f1f1d; --text: #ececea; --muted: #a3a39d; --line: #33332f;
+      --done: #7fd3a6; --done-bg: #1c3428; --run: #f2c46b; --run-bg: #3a2e14; --ready: #9dbdf2; --ready-bg: #1d2a40;
+      --input: #ec9ccd; --input-bg: #3a1f31; --later: #b9b9b3; --later-bg: #2c2c29; --fail: #f29b9b; --fail-bg: #3d1e1e;
+    }
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 28px 0 10px; }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; }
+  .now { border-left: 4px solid var(--run); }
+  .table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; min-width: 760px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+  th { font-size: 13px; color: var(--muted); font-weight: 600; background: var(--panel); position: sticky; top: 0; }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { font-weight: 600; width: 26%; }
+  td:nth-child(2) { white-space: nowrap; }
+  td:nth-child(3) { width: 17%; }
+  .s { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  .done { color: var(--done); background: var(--done-bg); }
+  .running { color: var(--run); background: var(--run-bg); }
+  .ready { color: var(--ready); background: var(--ready-bg); }
+  .input { color: var(--input); background: var(--input-bg); }
+  .later { color: var(--later); background: var(--later-bg); }
+  .failed { color: var(--fail); background: var(--fail-bg); }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  ol, ul { margin: 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Arlo: first load</h1>
+  <p class="sub">Updated by Claude as the work progresses. This page reloads itself every minute.
+    Last updated: <strong id="updated">2026-11-18 12:04</strong></p>
+
+  <div class="panel now">
+    <strong>Now:</strong> <span id="now">Release-notes dedupe and recluster done (2026-11-18). Remaining items need your input (see the table).</span>
+  </div>
+
+  <h2>Did the laptop going to sleep disrupt anything?</h2>
+  <div class="panel">
+    <p><strong>No.</strong> Sleep did not interrupt any load or corrupt any data. There was one error, it had a different cause, and it is fully recovered.</p>
+    <ul>
+      <li><strong>Run 1</strong> (<code>cdp</code>, Nov 16 19:56 to 20:33) ran to the end while the laptop was awake.
+        The import itself runs on the server; the laptop only checks on it.
+        At 20:33 the server reported 28 of 29 partitions imported and 1 failed. AutoGraph had retried that partition 3 times on the server, and every attempt failed for the same data reason (below), not a dropped connection.
+        Nothing Arlo started was still running after 20:33, so the sleep that came later had nothing to interrupt.</li>
+      <li><strong>The error:</strong> partition <code>arlokb_cdp_7_a</code> holds one short page ("Package Your Code").
+        The full-graph strategy found no relationships in it, so AutoGraph could not build a graph for it.</li>
+      <li><strong>Recovery:</strong> I changed the loader so it skips pages already in the graph and switches a partition this thin to embeddings-only.
+        <strong>Run 2</strong> (Nov 17 07:47 to 07:51) skipped the 113 imported pages, imported the missing one and exited cleanly.
+        Checked afterwards: 114 of 114 pages in the graph, retriever running, smoke test passed, backup taken, answers cite the recovered page.</li>
+      <li>Sleep only interrupted my own read-only investigation queries after the failure. Those changed nothing and were re-run.</li>
+    </ul>
+  </div>
+
+  <h2>All work items</h2>
+  <p class="sub">Run times are scaled from the measured <code>cdp</code> load (about 35 minutes for 291k tokens).
+    "Ready" means it can run now with no input from you.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Major Work Item</th><th>Status</th><th>ETC / Tokens</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>Build Arlo v1 (collection, loader, query service, web UI, admin page, MCP server, CLI)</td><td><span class="s done">Done</span></td><td>—</td><td>Tested end to end on a throwaway local setup, then removed. 15 unit tests pass.</td></tr>
+      <tr><td>Switch to the shared demo server</td><td><span class="s done">Done</span></td><td>—</td><td>Read-only checks never create anything there. You log in as <code>root</code>; a dedicated <code>arlo</code> user would be safer.</td></tr>
+      <tr><td><code>arlo backup</code> command</td><td><span class="s done">Done</span></td><td>22 s / 66 MB for <code>cdp</code></td><td>Writes to <code>./backups/</code> on your laptop. About 0.5 GB expected once everything is loaded.</td></tr>
+      <tr><td>Collect docs from the docs repo into the local corpus</td><td><span class="s done">Done</span></td><td>Free, about 10 s</td><td>2,121 pages across 3.10, 3.11, 3.12, 4.x, CDP, ecosystem and AMP. Repo is current (2026-11-13).</td></tr>
+      <tr id="row-cdp"><td>Load <code>cdp</code> (CDP docs)</td><td><span class="s done">Done</span></td><td>About 35 min / ~291k tokens</td><td>Full graph. 114 pages, 11,347 entities. Retriever running, smoke test passed, backed up. One thin partition moved to embeddings-only.</td></tr>
+      <tr id="row-ecosystem"><td>Step 1: load <code>ecosystem</code> (drivers, SDKs, integrations)</td><td><span class="s done">Done</span></td><td>14 min / ~92k tokens</td><td>Full graph. 44 of 44 pages, 9 partitions, no failures, +3,916 entities. Smoke test passed; a real driver question answered correctly with sources.</td></tr>
+      <tr id="row-312"><td>Step 2: load <code>arangodb312</code> (current stable release)</td><td><span class="s done">Done</span></td><td>08:42–11:20 (~2 h 40 min) / ~1.56M tokens</td><td>437 of 437 pages, 117 partitions. 109 imported first time; of 8 failures, 4 succeeded on retry and 4 single-page partitions were too thin for a graph and are now embeddings-only. Smoke test 5 of 5 after one fix (see run log). Backup: 332 MB.</td></tr>
+      <tr id="row-4x"><td>Step 3a: load <code>arangodb4x</code> (in development)</td><td><span class="s done">Done</span></td><td>~25 min (11:30–11:56) / ~1.44M tokens (embeddings)</td><td>369 of 369 pages, 98 partitions, no import failures (one network timeout during upload; restarted free, retries added). Smoke 6/6. Answers now come from the 4.x pages (routing fix, see run log).</td></tr>
+      <tr id="row-311"><td>Step 3b: load <code>arangodb311</code></td><td><span class="s done">Done</span></td><td>~16 min (12:21–12:37) / ~1.40M tokens (embeddings)</td><td>433 of 433 pages, 123 partitions, no failures, no network retries. Smoke 7/7; 3.11 questions answered from 3.11 pages.</td></tr>
+      <tr id="row-310"><td>Step 3c: load <code>arangodb310</code> (deprecated)</td><td><span class="s done">Done</span></td><td>12:37–13:13 / ~1.28M tokens (embeddings)</td><td>491 of 491 pages, 145 partitions, no failures. Smoke 8/8.</td></tr>
+      <tr id="row-amp"><td>Step 3d: load <code>amp</code> (cloud platform)</td><td><span class="s done">Done</span></td><td>13:13–13:29 / ~87k tokens (embeddings)</td><td>233 of 233 pages, 50 partitions, no failures. Smoke 9/9 (all questions, every category).</td></tr>
+      <tr id="row-tl-ref"><td>Step 4a: feature timeline from reference data (options, metrics)</td><td><span class="s done">Done</span></td><td>&lt;1 min (batched) / free</td><td>3,481 facts from the docs repo's option and metric data (1,216 features, 1,430 events, 94 versions). The first attempt hung on one-by-one writes; now batched.</td></tr>
+      <tr id="row-tl-llm"><td>Step 4b: feature timeline from release notes</td><td><span class="s done">Done</span></td><td>~8 min (14:01–14:09) / ~340k tokens</td><td>48 of 48 release-notes pages, no errors. Timeline now 3,260 features and 4,953 events. Checked: JavaScript Transactions (removed in 4.x, use Stream Transactions) and FULLTEXT() (legacy in 3.12, removed in 4.x).</td></tr>
+      <tr id="row-backup"><td>Backup after all loads</td><td><span class="s done">Done</span></td><td>83 s / 379 MB</td><td>Final backup of everything: <code>backups/arlo-20261117-141147</code>. Earlier ones: after <code>cdp</code> (66 MB) and after 3.12 (332 MB).</td></tr>
+      <tr><td>Internal documents (drop folder, uploads, approved links)</td><td><span class="s ready">Ready, empty</span></td><td>Depends on content</td><td>Drop files in <code>data/dropbox/</code> or use the admin page, then sync. Category <code>internal</code>, full graph.</td></tr>
+      <tr><td>Roadmap from Jira</td><td><span class="s input">Needs input</span></td><td>Unknown</td><td>Needs <code>ATLASSIAN_BASE_URL</code>, <code>ATLASSIAN_EMAIL</code>, <code>ATLASSIAN_API_TOKEN</code> and the roadmap query (which Jira project or issue types).</td></tr>
+      <tr><td>Design pages from Confluence</td><td><span class="s input">Needs input</span></td><td>Unknown</td><td>Same Atlassian credentials, plus which spaces or pages to include.</td></tr>
+      <tr><td>Picked Google Drive files</td><td><span class="s input">Needs input</span></td><td>Unknown</td><td>Needs <code>GOOGLE_SERVICE_ACCOUNT_FILE</code> and the file or folder IDs.</td></tr>
+      <tr><td>python-arango driver docs</td><td><span class="s input">Needs input</span></td><td>Small</td><td>Defined in <code>config/sources.yaml</code> but switched off; your call whether to include it.</td></tr>
+      <tr><td>Connect Claude (MCP)</td><td><span class="s ready">Ready</span></td><td>—</td><td>Add the config from the README to Claude Desktop or Claude Code. Most useful once 3.12 is loaded.</td></tr>
+      <tr><td>Web UI and admin page (Docker)</td><td><span class="s done">Done</span></td><td>—</td><td>Running at <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a> against the shared server.</td></tr>
+      <tr><td>Weekly automatic sync</td><td><span class="s input">Needs input</span></td><td>—</td><td>Not installed. You decide: a cron line on this laptop (in the README) or the Kubernetes CronJob.</td></tr>
+      <tr><td>Kubernetes deployment</td><td><span class="s later">Later</span></td><td>—</td><td><code>deploy/k8s/arlo.yaml</code> is written but untested.</td></tr>
+      <tr><td>Login / single sign-on, wider access</td><td><span class="s later">Later</span></td><td>—</td><td>v1 is localhost-only with no login, as the plan intends.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h2>Run log</h2>
+  <div class="panel">
+    <ol id="log">
+      <li>Nov 16 19:56–20:33: <code>cdp</code> run 1. 28 of 29 partitions imported; 1 thin partition failed (data, not sleep).</li>
+      <li>Nov 17 07:47–07:51: <code>cdp</code> run 2 after the fix. 114 of 114 pages, smoke test passed. Backup: 65.7 MB.</li>
+      <li>Nov 17 08:27–08:41: <code>ecosystem</code>. 44 of 44 pages, no failures. Fixed a misleading log line (project totals shown as category totals).</li>
+      <li>Nov 17 10:04: VS Code restarted and stopped the local load process. The server kept importing (53/117, 0 failed at 10:07). Resumed with a detached waiter (<code>scripts/wait_then_load.sh</code>) that survives editor restarts.</li>
+      <li>Nov 17 10:14: waiter re-launched in its own session (survives Claude Code restarts). Server at 61/117, 0 failed. Paused for a Claude Code restart.</li>
+      <li>Nov 17 08:42–11:20: <code>arangodb312</code>. Server import 109/117; finishing run retried 8: 4 succeeded, 4 thin partitions moved to embeddings-only; 437/437 pages. Graph now 60,797 entities, 146,092 relations, 2,771 communities.</li>
+      <li>Nov 17 11:20: smoke test failed 1 of 5 ("Which index types does 3.12 support?": the default <em>unified</em> search answered from the 3.2 release notes). Compared modes on 9 questions: <em>local</em> 9/9, <em>unified</em> 8/9 (local ~21 s per answer vs ~6 s). Default is now <em>local</em> (<code>ARLO_QUERY_MODE</code>), plus a rule that old release notes are history. Smoke test 5/5. Backup 332 MB.</li>
+      <li>Nov 17 ~11:40: <code>arangodb4x</code> stopped during upload (250/369): one write to the server got no reply for 5 min. Nothing was built yet, so the restart is free. Added retries for uploads and records; restarted 11:30.</li>
+      <li>Nov 17 11:56–12:20: validating <code>arangodb4x</code> found 4.x questions answered from driver/CDP pages, never the 4.x docs. Cause: <em>local</em> search uses graph entities, which embeddings-only categories don't have. Fix: questions are now routed — 3.12 or no version: <em>local</em> over the graph categories; 4.x/3.11/3.10: <em>unified</em> over that version only; AMP questions: <em>unified</em> over <code>amp</code>. 6/6 checks correct, sources on target.</li>
+      <li>Nov 17 12:34: on request, removed the leftover <code>arlo</code> database from the local platform (127.0.0.1): 1 graph, 9 near-empty <code>arlo_*</code> collections. No Arlo project or secret profile existed there. <code>sec_filings_py</code> untouched. All Arlo work runs on the demo server.</li>
+      <li>Nov 17 12:21–12:37: <code>arangodb311</code>. 433/433 pages, no failures. Smoke 7/7.</li>
+      <li>Nov 17 12:37–13:13: <code>arangodb310</code>. 491/491 pages, no failures. Smoke 8/8.</li>
+      <li>Nov 17 13:13–13:29: <code>amp</code>. 233/233 pages, no failures. Smoke 9/9: the first run with every category loaded.</li>
+      <li>Nov 17 13:29–14:05: timeline run hung after 1,310 facts: it wrote each fact as separate requests (~14k round trips) and one never got a reply. Writes are now batched (500 per request, with retries); restarted 14:00.</li>
+      <li>Nov 17 14:01–14:12: timeline LLM pass 48/48 pages (3,719 events), no errors. Final check: 2,121/2,121 pages in 7 categories, smoke 9/9, timeline answers correct. Final backup 379 MB. Steps 1–4 complete.</li>
+      <li>Release notes deduplicated: 153 copies removed, 41 older pages moved to arangodbhistory, versions retagged; smoke 10/10; timeline updated; backup arlo-20261118-093743 (335 MB)</li>
+      <li>Reclustered the 9 arangodb312 partitions (communities 658 -> 213); smoke 10/10</li>
+    </ol>
+    <p class="muted">Each run's full log is in <code>data/logs/</code>. Issues found and fixed during runs are in <code>data/logs/load-issues.md</code>.</p>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,149 @@
+"""
+Arlo's MCP server (Part 3.1), for Claude Desktop and Claude Code.
+
+It runs locally over stdio and calls the query service over HTTP
+(ARLO_API_URL, default http://127.0.0.1:8080), so it needs no database or
+LLM credentials of its own: reaching the query service (laptop, VPN) is the
+access control.
+
+    claude mcp add arlo -- arlo mcp
+"""
+from __future__ import annotations
+
+import os
+
+import requests
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+
+API_URL = os.environ.get("ARLO_API_URL", "http://127.0.0.1:8080").rstrip("/")
+TIMEOUT = float(os.environ.get("ARLO_MCP_TIMEOUT", "300"))
+
+mcp = MCPServer(
+    "arlo",
+    version="1.0.0",
+    instructions=(
+        "Arlo answers questions about ArangoDB (AQL, graphs, search, deployment, APIs, drivers) and the Arango "
+        "Contextual Data Platform (AI Suite, AutoGraph, AutoRAG ...), from the official documentation, release notes, "
+        "internal documents and the roadmap, using GraphRAG on CDP. Use search_arango_docs for questions; it knows "
+        "which version introduced, deprecated or removed a feature. Pass `version` when the user names one. "
+        "Roadmap content is a plan, not a commitment. Cite the sources it returns."
+    ),
+)
+
+
+# Every tool only reads from Arlo.
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+
+
+def _get(path: str, **params):
+    response = requests.get(f"{API_URL}{path}", params=params, timeout=TIMEOUT)
+    if response.status_code >= 400:
+        raise RuntimeError(f"Arlo query service: {response.status_code} {response.text[:300]}")
+    return response.json()
+
+
+def _post(path: str, data: dict):
+    response = requests.post(f"{API_URL}{path}", json=data, timeout=TIMEOUT)
+    if response.status_code >= 400:
+        raise RuntimeError(f"Arlo query service: {response.status_code} {response.text[:300]}")
+    return response.json()
+
+
+def _format_answer(result: dict) -> str:
+    lines = [result.get("answer", "").strip(), ""]
+    version = result.get("version") or {}
+    if version.get("used"):
+        label = "Answered for the latest stable release" if version.get("default") else "Answered for version"
+        lines.append(f"_{label}: {', '.join(version['used'])}_")
+    if version.get("missing"):
+        lines.append(f"_No full documentation loaded for {', '.join(version['missing'])}; release notes and timeline used._")
+    if result.get("timeline"):
+        lines.append("\n**Feature timeline:**")
+        lines.extend(f"- {fact}" for fact in result["timeline"])
+    if result.get("sources"):
+        lines.append("\n**Sources:**")
+        for s in result["sources"]:
+            bits = [s.get("title") or s.get("doc_id")]
+            if s.get("version"):
+                bits.append(f"version {s['version']}")
+            if s.get("lifecycle") and s["lifecycle"] != "released":
+                bits.append(s["lifecycle"])
+            if s.get("internal"):
+                bits.append("internal")
+            if s.get("last_modified"):
+                bits.append(f"updated {s['last_modified'][:10]}")
+            link = f" <{s['url']}>" if s.get("url") else ""
+            lines.append(f"- {' · '.join(bits)}{link} (id: `{s.get('doc_id')}`)")
+    return "\n".join(lines).strip()
+
+
+@mcp.tool(annotations=READ_ONLY)
+def search_arango_docs(question: str, version: str | None = None, mode: str | None = None) -> str:
+    """Answer a question about ArangoDB or the Arango Contextual Data Platform, with sources.
+
+    Args:
+        question: The question in natural language, e.g. "How do I create a vector index in AQL?"
+        version: Optional ArangoDB version such as "3.11", "3.12" or "4.x". Without it, Arlo answers for the
+            latest stable release (or the version named in the question).
+        mode: leave empty for the default ("local": entities and their relations; best on Arlo's checks),
+            or "unified" (faster) or "global" (broad themes across all documents).
+    """
+    return _format_answer(_post("/api/ask", {"question": question, "version": version, "mode": mode}))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_document(id: str) -> str:
+    """Get the full text of one source document, by the id (or URL) that search_arango_docs listed."""
+    doc = _get("/api/document", id=id)
+    header = f"# {doc.get('title')}\n\nURL: {doc.get('url') or '-'} | version: {doc.get('version') or '-'} | " \
+             f"updated: {(doc.get('last_modified') or '-')[:10]}\n\n"
+    return header + doc.get("text", "") + ("\n\n[truncated]" if doc.get("truncated") else "")
+
+
+@mcp.tool(annotations=READ_ONLY)
+def find_documents(query: str, version: str | None = None) -> str:
+    """Find documents by words in their title or URL (for browsing; use search_arango_docs for answers)."""
+    rows = _get("/api/documents", q=query, **({"version": version} if version else {}))
+    if not rows:
+        return "No matching documents."
+    return "\n".join(
+        f"- {r['title']} (version {r.get('version') or '-'}, updated {(r.get('last_modified') or '-')[:10]}) "
+        f"<{r.get('url', '')}> id: `{r['doc_id']}`"
+        for r in rows
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def feature_history(name: str) -> str:
+    """When an ArangoDB feature, AQL function, API, startup option or metric was introduced, deprecated or
+    removed, and what replaced it. Example names: "FULLTEXT()", "--query.max-runtime", "SmartGraphs"."""
+    rows = _get("/api/features", name=name)
+    if not rows:
+        return f"No timeline entries for {name!r}."
+    out = []
+    for row in rows:
+        out.append(f"**{row['name']}** ({row['kind'].replace('_', ' ')})")
+        for e in row["events"]:
+            text = f"- {e['event']} in {e['version']}"
+            if e.get("replaced_by"):
+                text += f"; use {e['replaced_by']} instead"
+            if e.get("note"):
+                text += f": {e['note']}"
+            out.append(text)
+    return "\n".join(out)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_versions() -> str:
+    """The ArangoDB versions Arlo has documentation for, and the latest stable release."""
+    data = _get("/api/versions")
+    return f"Latest stable: {data.get('latest')}. Versions with documentation: {', '.join(data.get('versions', []))}."
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

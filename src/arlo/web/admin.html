@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arlo Admin</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Arlo <span>Admin</span></h1>
+  <nav><a href="/">Ask</a><a href="/api/docs">API</a></nav>
+</header>
+<main>
+  <section class="panel">
+    <h2>Status</h2>
+    <div class="stats" id="stats"><span class="muted">Loading…</span></div>
+    <div id="loaded" class="small" style="margin-top:12px"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Sync now</h2>
+    <p class="small muted">Runs the same code as <code>arlo sync</code>: pull changes from the sources, load them into CDP, update the feature timeline.</p>
+    <div class="row">
+      <div><label for="sync-source">Source</label><select id="sync-source"><option value="">All enabled sources</option></select></div>
+      <div><label><input type="checkbox" id="sync-full"> Full re-scan</label><label><input type="checkbox" id="sync-load" checked> Load into CDP</label></div>
+      <button class="primary" id="sync-btn">Sync now</button>
+      <span id="sync-status" class="small muted"></span>
+    </div>
+    <pre class="log" id="sync-log" hidden></pre>
+  </section>
+
+  <section class="panel">
+    <h2>Add document</h2>
+    <p class="small muted">New documents wait in the review queue until approved. GitHub, Jira, Confluence and Google Drive links are fetched through their APIs with Arlo's configured credentials.</p>
+    <div class="row">
+      <div class="grow"><label for="add-url">Link</label><input id="add-url" type="url" placeholder="https://…" style="width:100%"></div>
+      <div><label for="add-url-cat">Category</label><select id="add-url-cat" class="cat"></select></div>
+      <div><label for="add-url-ver">Version (optional)</label><input id="add-url-ver" size="6" placeholder="3.12"></div>
+      <button id="add-url-btn">Add link</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div class="grow"><label for="add-file">File (PDF, Word, Markdown, text, HTML)</label><input id="add-file" type="file" accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm"></div>
+      <div><label for="add-file-cat">Category</label><select id="add-file-cat" class="cat"></select></div>
+      <div><label for="add-file-replaces">Replaces</label><select id="add-file-replaces"><option value="">(new document)</option></select></div>
+      <button id="add-file-btn">Upload</button>
+    </div>
+    <p id="add-msg" class="small"></p>
+  </section>
+
+  <section class="panel">
+    <h2>Review queue <span id="review-count" class="chip"></span></h2>
+    <div id="review"><span class="muted small">Nothing waiting.</span></div>
+  </section>
+
+  <section class="panel">
+    <h2>Source registry</h2>
+    <p class="small muted">Only enabled sources are synced. Edit <code>config/sources.yaml</code> to add sources or change their settings.</p>
+    <table><thead><tr><th>On</th><th>Source</th><th>Type</th><th>Owner</th><th>Schedule</th><th>Docs</th><th>Last sync</th></tr></thead><tbody id="sources"></tbody></table>
+  </section>
+
+  <section class="panel">
+    <h2>Recent syncs</h2>
+    <table><thead><tr><th>Started</th><th>Trigger</th><th>Status</th><th>Collected</th><th>Loaded</th></tr></thead><tbody id="runs"></tbody></table>
+  </section>
+
+  <section class="panel">
+    <h2>Recent changes</h2>
+    <table><thead><tr><th>When</th><th>Change</th><th>Stage</th><th>Document</th><th>Category</th></tr></thead><tbody id="changes"></tbody></table>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+function when(s) { return s ? esc(s.replace("T", " ").slice(0, 16)) : ""; }
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || body.detail || res.statusText);
+  return body;
+}
+const post = (path, data) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data || {}) });
+
+async function loadStatus() {
+  try {
+    const s = await api("/api/admin/status");
+    const loadedTotal = s.loaded.filter(r => r.status === "loaded").reduce((a, r) => a + r.n, 0);
+    $("stats").innerHTML = [
+      ["Collected documents", s.corpus.documents.toLocaleString()],
+      ["Loaded into CDP", loadedTotal.toLocaleString()],
+      ["≈ tokens collected", (s.corpus.approx_tokens / 1e6).toFixed(1) + " M"],
+      ["Timeline features", s.timeline.features.toLocaleString()],
+      ["Pending reviews", s.pending_reviews],
+    ].map(([k, v]) => `<div class="stat"><b>${v}</b><span class="small muted">${k}</span></div>`).join("");
+    const byCat = {};
+    for (const r of s.loaded) (byCat[r.category] ??= {})[r.status] = r.n;
+    const rows = Object.entries(s.corpus.by_category).map(([c, n]) => {
+      const st = byCat[c] || {};
+      return `<span class="chip">${esc(c)}: ${st.loaded || 0}/${n} loaded${st.inserted ? `, ${st.inserted} importing` : ""}${st.uploaded ? `, ${st.uploaded} uploaded` : ""}</span>`;
+    });
+    $("loaded").innerHTML = `<div>${rows.join("")}</div><div class="muted" style="margin-top:6px">Retriever: ${esc(s.retriever || "none")}</div>`;
+    showSync(s.sync);
+  } catch (e) { $("stats").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
+}
+
+async function loadSources() {
+  const sources = await api("/api/admin/sources");
+  $("sync-source").innerHTML = `<option value="">All enabled sources</option>` +
+    sources.filter(s => s.enabled).map(s => `<option>${esc(s.name)}</option>`).join("");
+  $("sources").innerHTML = sources.map(s => `<tr>
+    <td><input type="checkbox" data-src="${esc(s.name)}" ${s.enabled ? "checked" : ""}></td>
+    <td><b>${esc(s.name)}</b>${s.internal ? ' <span class="chip warn">internal</span>' : ""}<div class="small muted">${esc(s.description)}</div></td>
+    <td>${esc(s.type)}</td><td>${esc(s.owner)}</td><td>${esc(s.schedule)}</td><td>${s.documents}</td><td class="small">${when(s.last_sync)}</td></tr>`).join("");
+  document.querySelectorAll("[data-src]").forEach(cb => cb.onchange = async () => {
+    try { await post(`/api/admin/sources/${encodeURIComponent(cb.dataset.src)}/enabled`, { enabled: cb.checked }); loadSources(); }
+    catch (e) { alert(e.message); cb.checked = !cb.checked; }
+  });
+}
+
+async function loadCategories() {
+  const cats = await api("/api/admin/categories");
+  document.querySelectorAll("select.cat").forEach(sel => {
+    sel.innerHTML = cats.map(c => `<option value="${esc(c.name)}" ${c.name === "internal" ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  });
+  const uploads = await api("/api/admin/uploads");
+  $("add-file-replaces").innerHTML = `<option value="">(new document)</option>` +
+    uploads.map(u => `<option value="${esc(u.doc_id)}">${esc(u.title)}</option>`).join("");
+}
+
+async function loadReview() {
+  const items = await api("/api/admin/review");
+  $("review-count").textContent = items.length;
+  if (!items.length) { $("review").innerHTML = `<span class="muted small">Nothing waiting.</span>`; return; }
+  $("review").innerHTML = items.map(it => {
+    const dups = (it.duplicates || []).map(d =>
+      `<div class="chip warn">Near-duplicate (${Math.round(d.similarity * 100)}%) of ${d.url ? `<a href="${esc(d.url)}" target="_blank">${esc(d.title)}</a>` : esc(d.title)} from ${esc(d.source)}</div>`).join("");
+    const already = it.already_in_arlo ? `<div class="chip warn">Already in Arlo from ${esc(it.already_in_arlo.source)}</div>` : "";
+    const what = it.kind === "url" ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a>` : esc(it.filename);
+    return `<div class="review-item">
+      <div><b>${esc(it.title)}</b> <span class="chip">${esc(it.kind)}</span><span class="chip">${esc(it.category)}</span>
+        ${it.version ? `<span class="chip">${esc(it.version)}</span>` : ""}${it.replaces ? `<span class="chip warn">replaces ${esc(it.replaces)}</span>` : ""}</div>
+      <div class="small muted">${what} · ${it.chars.toLocaleString()} characters · added ${when(it.submitted_at)}</div>
+      ${dups}${already}
+      <div class="preview">${esc(it.preview)}</div>
+      <div class="row"><button class="primary" data-approve="${it._key}">Approve</button>
+        <input placeholder="Reason (optional)" data-reason="${it._key}" class="grow"><button data-reject="${it._key}">Reject</button></div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { const r = await post(`/api/admin/review/${b.dataset.approve}/approve`);
+      $("add-msg").innerHTML = `<span class="chip ok">Approved: it is loaded on the next sync of <b>${esc(r.source)}</b>.</span>`;
+      loadReview(); } catch (e) { alert(e.message); b.disabled = false; }
+  });
+  document.querySelectorAll("[data-reject]").forEach(b => b.onclick = async () => {
+    try { await post(`/api/admin/review/${b.dataset.reject}/reject`, { reason: document.querySelector(`[data-reason="${b.dataset.reject}"]`).value });
+      loadReview(); } catch (e) { alert(e.message); }
+  });
+}
+
+async function loadRuns() {
+  const runs = await api("/api/admin/runs");
+  $("runs").innerHTML = runs.map(r => {
+    const c = (r.collect || []).reduce((a, x) => [a[0] + x.added.length, a[1] + x.changed.length, a[2] + x.removed.length], [0, 0, 0]);
+    const load = r.load && r.load.results ? Object.entries(r.load.results).map(([k, v]) => `${k}: +${v.added} ~${v.replaced} -${v.removed}`).join("; ") : (r.load ? "nothing to load" : "–");
+    const cls = r.status === "failed" ? "bad" : r.status === "running" ? "" : "ok";
+    return `<tr><td class="small">${when(r.started_at)}</td><td>${esc(r.trigger)}</td>
+      <td><span class="chip ${cls}">${esc(r.status)}</span>${r.error ? `<div class="small muted">${esc(r.error)}</div>` : ""}</td>
+      <td class="small">+${c[0]} ~${c[1]} -${c[2]}</td><td class="small">${esc(load)}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted small">No syncs yet.</td></tr>`;
+  const changes = await api("/api/admin/changes");
+  $("changes").innerHTML = changes.map(c => `<tr><td class="small">${when(c.at)}</td><td>${esc(c.change)}</td><td class="small">${esc(c.stage)}</td>
+    <td>${c.url ? `<a href="${esc(c.url)}" target="_blank">${esc(c.title || c.doc_id)}</a>` : esc(c.title || c.doc_id)}</td><td class="small">${esc(c.category)}</td></tr>`).join("")
+    || `<tr><td colspan="5" class="muted small">No changes yet.</td></tr>`;
+}
+
+let polling = null;
+function showSync(s) {
+  if (!s) return;
+  const log = $("sync-log");
+  if (s.log && s.log.length) { log.hidden = false; log.textContent = s.log.join("\n"); log.scrollTop = log.scrollHeight; }
+  $("sync-btn").disabled = s.running;
+  $("sync-status").innerHTML = s.running ? `<span class="chip">running since ${when(s.started_at)}</span>`
+    : s.error ? `<span class="chip bad">${esc(s.error)}</span>` : s.status ? `<span class="chip ok">${esc(s.status)}</span>` : "";
+  if (s.running && !polling) polling = setInterval(async () => {
+    const st = await api("/api/admin/sync"); showSync(st);
+    if (!st.running) { clearInterval(polling); polling = null; loadStatus(); loadRuns(); loadSources(); }
+  }, 2000);
+}
+$("sync-btn").onclick = async () => {
+  try { showSync(await post("/api/admin/sync", { source: $("sync-source").value || null, full: $("sync-full").checked, load: $("sync-load").checked })); }
+  catch (e) { alert(e.message); }
+};
+
+$("add-url-btn").onclick = async () => {
+  const url = $("add-url").value.trim(); if (!url) return;
+  $("add-msg").textContent = "Fetching…";
+  try { await post("/api/admin/review/url", { url, category: $("add-url-cat").value, version: $("add-url-ver").value });
+    $("add-url").value = ""; $("add-msg").innerHTML = `<span class="chip ok">Added to the review queue.</span>`; loadReview(); }
+  catch (e) { $("add-msg").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
+};
+$("add-file-btn").onclick = async () => {
+  const file = $("add-file").files[0]; if (!file) return;
+  const form = new FormData();
+  form.append("file", file); form.append("category", $("add-file-cat").value); form.append("replaces", $("add-file-replaces").value);
+  $("add-msg").textContent = "Uploading…";
+  try { await api("/api/admin/review/upload", { method: "POST", body: form });
+    $("add-file").value = ""; $("add-msg").innerHTML = `<span class="chip ok">Added to the review queue.</span>`; loadReview(); }
+  catch (e) { $("add-msg").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
+};
+
+loadStatus(); loadSources(); loadCategories(); loadReview(); loadRuns();
+</script>
+</body>
+</html>

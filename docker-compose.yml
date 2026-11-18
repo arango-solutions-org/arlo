@@ -1,0 +1,35 @@
+# Arlo on a laptop.
+#
+#   docker compose up -d --build          query service, UI and admin page on http://localhost:8080
+#   docker compose run --rm sync          one sync: collect changes and load them into CDP (cron can run this)
+#   docker compose run --rm sync status   any other arlo command
+#
+# Secrets and ARANGO_URL come from .env (git-ignored). Inside the container, a
+# localhost ARANGO_URL (the kubectl port-forward of a local platform) is turned
+# into host.docker.internal, so the same .env works with and without Docker.
+
+x-arlo: &arlo
+  build: .
+  image: arlo:1.0
+  env_file: .env
+  environment:
+    ARLO_DATA_DIR: /data
+    ARLO_API_URL: http://api:8080
+  volumes:
+    - ./data:/data
+    - ./config:/app/config
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  api:
+    <<: *arlo
+    command: ["serve", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"   # localhost only: v1 has no login
+    restart: unless-stopped
+
+  sync:
+    <<: *arlo
+    command: ["sync", "--trigger", "schedule"]
+    profiles: ["jobs"]          # not started by `up`; run it on demand or from cron

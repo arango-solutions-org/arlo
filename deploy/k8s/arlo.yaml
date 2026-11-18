@@ -1,0 +1,100 @@
+# Arlo on Kubernetes (Arango's bring-your-own-container service, or any cluster).
+# The same image as docker compose; configuration from a ConfigMap, secrets from a Secret.
+#
+#   kubectl create secret generic arlo-secrets --from-env-file=.env      (never commit it)
+#   kubectl apply -f deploy/k8s/arlo.yaml
+#
+# Not yet: admin authorization and single sign-on. Until then, expose the
+# Service only inside the cluster / VPN (no public Ingress).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: arlo-config
+data:
+  ARLO_DB_NAME: arlo
+  ARLO_PROJECT: arlokb
+  ARLO_DATA_DIR: /data
+  ARLO_API_URL: http://arlo-api:8080
+  # Inside the platform's cluster, point at the deployment's internal service, e.g.:
+  # ARANGO_URL: https://deployment-ea.arango.svc:8529
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: arlo-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: arlo-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: arlo-api}
+  template:
+    metadata:
+      labels: {app: arlo-api}
+    spec:
+      securityContext: {runAsUser: 10001, fsGroup: 10001}
+      containers:
+        - name: api
+          image: arlo:1.0          # push to your registry and change this
+          args: ["serve", "--host", "0.0.0.0", "--port", "8080"]
+          ports: [{containerPort: 8080}]
+          envFrom:
+            - configMapRef: {name: arlo-config}
+            - secretRef: {name: arlo-secrets}
+          volumeMounts: [{name: data, mountPath: /data}]
+          readinessProbe:
+            httpGet: {path: /api/health, port: 8080}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: arlo-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: arlo-api
+spec:
+  selector: {app: arlo-api}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+# The scheduled sync: weekly (Sunday 00:00). Daily at most: "0 0 * * *".
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: arlo-sync
+spec:
+  schedule: "0 0 * * 0"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: {runAsUser: 10001, fsGroup: 10001}
+          # Shares the data volume with the API (ReadWriteOnce: schedule both on one node,
+          # or use ReadWriteMany storage).
+          containers:
+            - name: sync
+              image: arlo:1.0
+              args: ["sync", "--trigger", "schedule"]
+              envFrom:
+                - configMapRef: {name: arlo-config}
+                - secretRef: {name: arlo-secrets}
+              volumeMounts: [{name: data, mountPath: /data}]
+              resources:
+                requests: {cpu: 200m, memory: 512Mi}
+                limits: {memory: 2Gi}
+          volumes:
+            - name: data
+              persistentVolumeClaim: {claimName: arlo-data}

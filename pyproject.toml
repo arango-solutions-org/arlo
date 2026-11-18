@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arlo"
+version = "1.0.0"
+description = "Ask questions about ArangoDB and the Arango Contextual Data Platform, answered with GraphRAG on CDP."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    # Arango AI Suite SDK (on GitHub, not on PyPI yet), pinned to a tested commit
+    "arango-ai-sdk @ git+https://github.com/arangoml/arango-ai-sdk@1cc8d2c83923e8583f76f58910c79b28a59513b3",
+    "python-arango>=8.3.4",
+    "python-dotenv>=1.0",
+    "pyyaml>=6.0",
+    "requests>=2.32",
+    # Web: query service, UI, admin
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    # Normalising documents
+    "beautifulsoup4>=4.12",
+    "markdownify>=0.13",
+    "pypdf>=4.0",
+    "python-docx>=1.1",
+    # Feature timeline extraction
+    "openai>=1.40",
+    # MCP server for Claude
+    "mcp>=2.3,<3",
+]
+
+[project.optional-dependencies]
+# Google Drive connector (service account)
+gdrive = ["google-auth>=2.30"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+arlo = "arlo.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+arlo = ["web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

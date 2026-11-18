@@ -1,0 +1,356 @@
+"""
+The query service API, the test UI and the admin page.
+
+    GET  /                       query page (chat)
+    GET  /admin                  admin page
+    POST /api/ask                {question, version?, mode?} -> answer, sources, version, timeline
+    POST /api/ask/stream         same, as server-sent events (context, delta..., final)
+    GET  /api/document?id=...    one document (doc ID, URL or file name) with its text
+    GET  /api/documents?q=...    find documents by title / URL
+    GET  /api/features?name=...  feature timeline entries
+    GET  /api/versions           versions with loaded documentation
+
+    /api/admin/...               status, sources, sync, runs, changes, review queue
+
+v1: no login. Network access (laptop, VPN) is the access control; admin
+authorization comes with single sign-on (see README).
+"""
+from __future__ import annotations
+
+import json
+import threading
+import traceback
+from pathlib import Path
+
+from arango_ai_sdk.exceptions import DatabaseNotFoundError
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import review
+from .corpus import Corpus
+from .documents import now_iso
+from .query import get_service
+from .registry import load_registry
+from .settings import get_settings
+from .store import DatabaseMissing, get_db, recent
+from .timeline import feature_history
+
+WEB = Path(__file__).parent / "web"
+
+app = FastAPI(title="Arlo", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
+app.mount("/static", StaticFiles(directory=WEB), name="static")
+
+
+class Question(BaseModel):
+    question: str
+    version: str | None = None
+    mode: str | None = None  # local | unified | global; default: ARLO_QUERY_MODE (local)
+    style: str = ""
+
+
+@app.exception_handler(DatabaseMissing)
+@app.exception_handler(DatabaseNotFoundError)
+def _not_loaded(_request, _exc: Exception):
+    return JSONResponse({"error": "Nothing is loaded yet: run `arlo load` (or Sync now on the admin page)."}, status_code=503)
+
+
+@app.exception_handler(Exception)
+def _errors(_request, exc: Exception):
+    status = 400 if isinstance(exc, (ValueError, review.ReviewError)) else 500
+    return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=status)
+
+
+# ---------------------------------------------------------------------------- pages
+@app.get("/", include_in_schema=False)
+def page_query():
+    return FileResponse(WEB / "index.html")
+
+
+@app.get("/admin", include_in_schema=False)
+def page_admin():
+    return FileResponse(WEB / "admin.html")
+
+
+@app.get("/doc/{key}", include_in_schema=False)
+def page_document(key: str):
+    """One document, readable: the citation link for documents without a public URL (internal ones)."""
+    doc = get_service().get_document(key)
+    if not doc:
+        raise HTTPException(404, "No such document")
+    import html
+
+    title = html.escape(doc.get("title") or "Document")
+    text = json.dumps(doc.get("text", "")).replace("</", "<\\/")
+    page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script></head>
+<body><header class="top"><h1>Arlo <span>document</span></h1><nav><a href="/">Ask</a></nav></header>
+<main><div class="panel" id="doc"></div></main>
+<script>const t = {text}; const el = document.getElementById("doc");
+if (window.marked && window.DOMPurify) el.innerHTML = DOMPurify.sanitize(marked.parse(t));
+else {{ const pre = document.createElement("pre"); pre.textContent = t; el.appendChild(pre); }}</script></body></html>"""
+    from fastapi.responses import HTMLResponse
+
+    return HTMLResponse(page)
+
+
+# ---------------------------------------------------------------------------- query
+@app.get("/api/health")
+def health():
+    settings = get_settings()
+    info = {"database": settings.db_name, "project": settings.project, "time": now_iso()}
+    try:
+        get_db(settings, create=False)
+        info["database_ok"] = True
+    except BaseException as exc:  # noqa: BLE001 - report, don't crash
+        info["database_ok"] = False
+        info["error"] = str(exc)
+    return info
+
+
+@app.post("/api/ask")
+def ask(q: Question):
+    return get_service().ask(q.question, q.version, q.mode, q.style)
+
+
+@app.post("/api/ask/stream")
+def ask_stream(q: Question):
+    service = get_service()
+
+    def events():
+        try:
+            for event in service.ask_stream(q.question, q.version, q.mode, q.style):
+                yield f"data: {json.dumps(event, default=str)}\n\n"
+        except Exception as exc:  # report in the stream; the HTTP status is already sent
+            yield f"data: {json.dumps({'type': 'error', 'text': f'{type(exc).__name__}: {exc}'})}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/document")
+def document(id: str):
+    doc = get_service().get_document(id)
+    if not doc:
+        raise HTTPException(404, "No such document")
+    return doc
+
+
+@app.get("/api/documents")
+def documents(q: str, version: str | None = None, limit: int = 20):
+    return get_service().find_documents(q, version, limit)
+
+
+@app.get("/api/features")
+def features(name: str):
+    return feature_history(get_db(create=False), name)
+
+
+@app.get("/api/versions")
+def versions():
+    vm = get_service().version_map()
+    return {"latest": vm["latest"], "versions": sorted(vm["versions"]), "categories": vm["categories"]}
+
+
+# ---------------------------------------------------------------------------- admin: status
+@app.get("/api/admin/status")
+def admin_status():
+    settings = get_settings()
+    corpus = Corpus(settings.corpus_dir)
+    try:
+        db = get_db(settings, create=False)  # looking never creates anything on the server
+    except DatabaseMissing:
+        return {
+            "corpus": corpus.stats(), "loaded": [], "timeline": {"features": 0, "events": 0},
+            "retriever": f"nothing loaded yet: database {settings.db_name!r} is created by the first load",
+            "pending_reviews": 0, "sync": _sync_state(),
+        }
+    loaded = list(db.aql.execute(
+        "FOR d IN arlo_documents COLLECT category = d.category, status = d.status WITH COUNT INTO n RETURN {category, status, n}"
+    ))
+    timeline = {
+        "features": db.collection("arlo_features").count(),
+        "events": db.collection("arlo_feature_events").count(),
+    }
+    retriever = None
+    try:
+        retriever = get_service().platform.retriever().service_id
+    except Exception as exc:  # noqa: BLE001
+        retriever = f"not available: {exc}"
+    return {
+        "corpus": corpus.stats(),
+        "loaded": loaded,
+        "timeline": timeline,
+        "retriever": retriever,
+        "pending_reviews": db.collection("arlo_review").find({"status": "pending"}).count(),
+        "sync": _sync_state(),
+    }
+
+
+@app.get("/api/admin/sources")
+def admin_sources():
+    settings = get_settings()
+    registry = load_registry(settings.sources_file)
+    corpus = Corpus(settings.corpus_dir)
+    stats = corpus.stats()["by_source"]
+    return [
+        {**s.as_dict(), "documents": stats.get(s.name, 0), "last_sync": corpus.cursor(s.name).get("last_sync")}
+        for s in registry.sources
+    ]
+
+
+class Enabled(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/admin/sources/{name}/enabled")
+def admin_source_enabled(name: str, body: Enabled):
+    registry = load_registry(get_settings().sources_file)
+    try:
+        registry.set_enabled(name, body.enabled)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"name": name, "enabled": body.enabled}
+
+
+@app.get("/api/admin/runs")
+def admin_runs(limit: int = 20):
+    try:
+        return recent(get_db(create=False), "arlo_sync_runs", "started_at", limit)
+    except DatabaseMissing:
+        return []
+
+
+@app.get("/api/admin/changes")
+def admin_changes(limit: int = 100):
+    try:
+        return recent(get_db(create=False), "arlo_changes", "at", limit)
+    except DatabaseMissing:
+        return []
+
+
+# ---------------------------------------------------------------------------- admin: sync now
+_sync = {"thread": None, "log": [], "run": None, "started_at": None, "error": None}
+_sync_lock = threading.Lock()
+
+
+def _sync_state() -> dict:
+    thread = _sync["thread"]
+    return {
+        "running": bool(thread and thread.is_alive()),
+        "started_at": _sync["started_at"],
+        "log": _sync["log"][-300:],
+        "status": (_sync["run"] or {}).get("status"),
+        "error": _sync["error"],
+    }
+
+
+class SyncRequest(BaseModel):
+    source: str | None = None
+    full: bool = False
+    load: bool = True
+
+
+@app.post("/api/admin/sync")
+def admin_sync(body: SyncRequest):
+    from .sync import run_sync
+
+    with _sync_lock:
+        if _sync["thread"] and _sync["thread"].is_alive():
+            raise HTTPException(409, "A sync is already running")
+        _sync.update(log=[], run=None, started_at=now_iso(), error=None)
+
+        def work():
+            try:
+                _sync["run"] = run_sync(
+                    sources=[body.source] if body.source else None, full=body.full, load=body.load,
+                    trigger="admin", log=_sync["log"].append,
+                )
+            except BaseException as exc:  # noqa: BLE001 - shown on the admin page
+                _sync["error"] = f"{type(exc).__name__}: {exc}"
+                _sync["log"].append(traceback.format_exc(limit=3))
+            finally:
+                get_service().clear_cache()  # new categories and versions are visible right away
+
+        _sync["thread"] = threading.Thread(target=work, name="arlo-sync", daemon=True)
+        _sync["thread"].start()
+    return _sync_state()
+
+
+@app.get("/api/admin/sync")
+def admin_sync_state():
+    return _sync_state()
+
+
+# ---------------------------------------------------------------------------- admin: review queue
+class UrlSubmission(BaseModel):
+    url: str
+    category: str = "internal"
+    version: str = ""
+    note: str = ""
+    submitted_by: str = ""
+
+
+@app.get("/api/admin/review")
+def admin_review(status: str | None = "pending"):
+    return review.list_items(None if status == "all" else status)
+
+
+@app.post("/api/admin/review/url")
+def admin_review_url(body: UrlSubmission):
+    return review.submit_url(body.url, body.submitted_by, body.category, body.version, body.note)
+
+
+@app.post("/api/admin/review/upload")
+async def admin_review_upload(
+    file: UploadFile = File(...),
+    category: str = Form("internal"),
+    version: str = Form(""),
+    title: str = Form(""),
+    replaces: str = Form(""),
+    note: str = Form(""),
+    submitted_by: str = Form(""),
+):
+    content = await file.read()
+    if len(content) > 50 * 1024 * 1024:
+        raise HTTPException(413, "Files up to 50 MB")
+    import anyio
+
+    return await anyio.to_thread.run_sync(
+        lambda: review.submit_file(file.filename or "upload", content, submitted_by, category, version, title, replaces, note)
+    )
+
+
+@app.post("/api/admin/review/{key}/approve")
+def admin_review_approve(key: str):
+    return review.approve(key)
+
+
+class Rejection(BaseModel):
+    reason: str = ""
+
+
+@app.post("/api/admin/review/{key}/reject")
+def admin_review_reject(key: str, body: Rejection):
+    review.reject(key, body.reason)
+    return {"rejected": key}
+
+
+@app.get("/api/admin/uploads")
+def admin_uploads():
+    """Uploaded documents that a new upload can replace."""
+    corpus = Corpus(get_settings().corpus_dir)
+    return [
+        {"doc_id": d, "title": m.get("title"), "last_modified": m.get("last_modified")}
+        for d, m in sorted(corpus.documents.items(), key=lambda kv: kv[1].get("title", ""))
+        if d.startswith("upload:")
+    ]
+
+
+@app.get("/api/admin/categories")
+def admin_categories():
+    registry = load_registry(get_settings().sources_file)
+    return [{"name": c.name, "strategy": c.strategy, "description": c.description} for c in registry.categories.values()]

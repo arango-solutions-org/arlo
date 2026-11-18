@@ -1,0 +1,382 @@
+"""
+The query service (Part 3): question in, answer + sources out.
+
+For each question it:
+  1. works out which version the question is about (or defaults to the latest
+     stable release), and limits retrieval to that version's partitions plus
+     the unversioned ones (CDP, drivers, internal, roadmap);
+  2. looks up the feature timeline for anything the question names (an AQL
+     function, a startup option, an API) and hands those facts to the model,
+     so "why does X fail on 3.12?" gets "it was removed in Y; use Z";
+  3. asks the CDP retriever (GraphRAG), streaming or not;
+  4. maps the citations back to Arlo's documents, with version and last-updated date.
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+
+from .cdp import Platform
+from .settings import Settings, get_settings
+from .store import get_db, key_for
+from .timeline import timeline_facts
+
+# ArangoDB versions: 2.x, 3.x, 4.x (so "GPT-5.4" or "1.5 GB" are not taken for versions).
+VERSION_RE = re.compile(r"(?<![\w.-])(?:v(?:ersion)?\s*)?([234])\.(\d{1,2}|x)(?:\.(\d{1,2}))?\b", re.I)
+# Questions about the managed cloud platform go to the `amp` category (it has no version number).
+AMP_RE = re.compile(r"(?:\bAMP\b)|(?i:\barango\s+managed\s+platform\b|\bmanaged\s+platform\b|\boasis\b|\barangograph\b)")
+URL_RE = re.compile(r"https?://[^\s\)\]\"'<>]+")
+FILE_RE = re.compile(r"[a-z0-9-]+-[0-9a-f]{10}\.md")
+DOC_LINK_RE = re.compile(r"/doc/([0-9a-f]{40})")
+
+BASE_INSTRUCTIONS = """You are Arlo, answering Arango employees' questions about ArangoDB and the Arango Contextual Data Platform (CDP).
+- {version_rule}
+- Each source starts with a header giving its Product, Version, Lifecycle and "Last updated" date. Use it.
+- If content is planned (Lifecycle: planned, a Roadmap status, or "in development"), say clearly that it is a plan, not a commitment, and give the date it was last updated.
+- If a feature was removed or deprecated, say in which version, and what to use instead.
+- Internal sources (marked "Internal: yes") are for Arango employees; say when an answer relies on them.
+- Give code examples (AQL, arangosh, HTTP, drivers) when they help. Be accurate and concise; use Markdown.
+- Release notes ("What's new in 3.2", "Incompatible changes in 3.9", ...) describe the version in their title, even when they sit in a newer version's documentation. Treat them as history: never present an older version's release notes as the current feature set.
+- If the sources do not answer the question, say so instead of guessing.
+- End with the answer itself: no offers of further help and no follow-up questions."""
+
+
+@dataclass
+class Route:
+    """Where a question is searched, and how."""
+    categories: list[str]
+    partition_ids: list[str] | None
+    mode: str
+    reason: str
+
+
+@dataclass
+class VersionChoice:
+    asked: list[str] = field(default_factory=list)  # versions named in the question
+    used: list[str] = field(default_factory=list)  # versions whose docs are searched
+    default: bool = False  # no version named: the latest stable release is used
+    missing: list[str] = field(default_factory=list)  # asked, but no docs loaded for it
+
+
+class QueryService:
+    def __init__(self, settings: Settings | None = None):
+        self.settings = settings or get_settings()
+        self.platform = Platform(self.settings, log=lambda _m: None)
+        self._cache: dict[str, tuple[float, object]] = {}
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ cached lookups
+    def _cached(self, name: str, ttl: float, compute):
+        with self._lock:
+            hit = self._cache.get(name)
+            if hit and hit[0] > time.monotonic():
+                return hit[1]
+        value = compute()
+        with self._lock:
+            self._cache[name] = (time.monotonic() + ttl, value)
+        return value
+
+    def clear_cache(self) -> None:
+        with self._lock:
+            self._cache.clear()
+
+    @property
+    def db(self):
+        return get_db(self.settings, create=False)  # answering only reads
+
+    def partitions(self) -> dict[str, list[str]]:
+        return self._cached("partitions", 60, lambda: self.platform.partitions_by_category(self.db))
+
+    def version_map(self) -> dict:
+        """
+        {"categories": {category: version}, "spans": {category: [versions]}, "latest": "3.12",
+         "versions": {version: [categories]}}
+
+        A category has one version (arangodb312), several (arangodbhistory: release notes
+        of 3.0 - 3.9, listed in "spans"), or none (cdp, internal, roadmap).
+        """
+
+        def compute():
+            rows = list(
+                self.db.aql.execute(
+                    """FOR d IN arlo_documents FILTER d.status == 'loaded'
+                         COLLECT category = d.category, version = d.version, lifecycle = d.lifecycle,
+                                 status = d.extra["Release status"] WITH COUNT INTO n
+                         RETURN {category, version, lifecycle, status, n}"""
+                )
+            )
+            # A category is "versioned" only when all its documents share one version
+            # (arangodb312 ...). Mixed or unversioned categories (cdp, internal, roadmap)
+            # are searched for every question.
+            per_category: dict[str, set[str]] = {}
+            latest = ""
+            for row in rows:
+                per_category.setdefault(row["category"], set()).add(row["version"] or "")
+                if row["version"] and str(row.get("status") or "").startswith("current stable"):
+                    latest = row["version"]
+            categories, spans, versions = {}, {}, {}
+            for category, found in per_category.items():
+                version = next(iter(found)) if len(found) == 1 else ""
+                categories[category] = version
+                if version:
+                    versions.setdefault(version, set()).add(category)
+                elif "" not in found:
+                    # Every document has a version, but not the same one.
+                    spans[category] = sorted(found, key=_version_key)
+                    for v in found:
+                        versions.setdefault(v, set()).add(category)
+            if not latest:
+                released = [v for v in versions if not v.endswith("x")]
+                latest = max(released, key=_version_key) if released else ""
+            return {"categories": categories, "spans": spans, "latest": latest,
+                    "versions": {k: sorted(v) for k, v in versions.items()}}
+
+        return self._cached("versions", 60, compute)
+
+    # ------------------------------------------------------------------ version handling
+    def choose_versions(self, question: str, version: str | None = None) -> VersionChoice:
+        vm = self.version_map()
+        known = vm["versions"]
+        asked = []
+        if version:
+            asked = [version.strip()]
+        else:
+            for major, minor, _patch in VERSION_RE.findall(question):
+                asked.append(f"{major}.{minor.lower()}")
+        choice = VersionChoice(asked=list(dict.fromkeys(asked)))
+        for v in choice.asked:
+            match = v if v in known else f"{v.split('.')[0]}.x" if f"{v.split('.')[0]}.x" in known else None
+            if match:
+                choice.used.append(match)
+            else:
+                choice.missing.append(v)
+        if not choice.used:
+            choice.default = not choice.asked
+            if vm["latest"]:
+                choice.used = [vm["latest"]]
+        choice.used = list(dict.fromkeys(choice.used))
+        return choice
+
+    def partition_ids_for(self, choice: VersionChoice) -> list[str] | None:
+        vm = self.version_map()
+        partitions = self.partitions()
+        if not partitions:
+            return None
+        wanted = [c for c in vm["categories"] if _matches(vm, c, choice.used) or _unversioned(vm, c)]
+        ids = [p for c in wanted for p in partitions.get(c, [])]
+        return ids or None
+
+    def instructions(self, choice: VersionChoice, facts: list[str], extra: str = "") -> str:
+        if choice.default and choice.used:
+            rule = (
+                f"No version was named, so answer for the latest stable release, ArangoDB {choice.used[0]}. "
+                "Mention it when behaviour differs in other versions."
+            )
+        elif choice.used:
+            rule = f"The question is about version {', '.join(choice.used)}. Prefer sources for that version."
+            if choice.missing:
+                rule += (
+                    f" Arlo has no full documentation for {', '.join(choice.missing)}; rely on the release notes "
+                    "and the feature timeline below for it, and say so."
+                )
+        else:
+            rule = "Answer for the latest release unless the question names a version."
+        text = BASE_INSTRUCTIONS.format(version_rule=rule)
+        if facts:
+            text += "\n\nFacts from Arlo's feature timeline (built from release notes and reference data; authoritative for which version added, deprecated or removed something):\n"
+            text += "\n".join(f"- {f}" for f in facts)
+        if extra:
+            text += "\n\n" + extra
+        return text
+
+    # ------------------------------------------------------------------ asking
+    def strategies(self) -> dict[str, str]:
+        from .registry import load_registry
+
+        return self._cached("strategies", 60, lambda: {
+            name: c.strategy for name, c in load_registry(self.settings.sources_file).categories.items()
+        })
+
+    def route(self, question: str, choice: VersionChoice, mode: str | None) -> Route:
+        """
+        Choose the categories and the search mode.
+
+        Graph categories (FullGraphRAG) answer best in local mode, which searches entities.
+        Embeddings-only categories (VectorRAG) have no entities, so local mode finds nothing
+        there; they are searched alone, in unified mode (chunk search), so near-identical
+        pages of other versions cannot crowd them out.
+        """
+        vm, parts, strategy = self.version_map(), self.partitions(), self.strategies()
+        loaded = [c for c in vm["categories"] if parts.get(c)]
+        vector = {c for c in loaded if strategy.get(c) == "VectorRAG"}
+        if not loaded:
+            return Route([], None, mode or self.settings.query_mode, "nothing loaded: search everything")
+        if AMP_RE.search(question) and "amp" in loaded and not choice.asked:
+            categories, reason = ["amp"], "question about the managed platform"
+        else:
+            versioned = [c for c in loaded if _matches(vm, c, choice.used)]
+            if versioned and all(c in vector for c in versioned):
+                categories, reason = versioned, f"embeddings-only docs for {', '.join(choice.used)}, searched alone"
+            else:
+                unversioned = [c for c in loaded if _unversioned(vm, c) and c not in vector]
+                categories, reason = versioned + unversioned, "knowledge-graph categories"
+        if categories and all(c in vector for c in categories):
+            mode = "unified"
+        ids = [p for c in categories for p in parts.get(c, [])]
+        return Route(categories, ids or None, mode or self.settings.query_mode, reason)
+
+    def prepare(self, question: str, version: str | None, mode: str | None = None):
+        choice = self.choose_versions(question, version)
+        facts = timeline_facts(self.db, question)
+        route = self.route(question, choice, mode)
+        if route.categories == ["amp"]:
+            choice = VersionChoice()  # the managed platform has no ArangoDB version of its own
+        return choice, facts, route
+
+    def ask(self, question: str, version: str | None = None, mode: str | None = None, style: str = "") -> dict:
+        question = question.strip()
+        if not question:
+            raise ValueError("Empty question")
+        choice, facts, route = self.prepare(question, version, mode)
+        answer = self.platform.ask(question, route.mode, self.instructions(choice, facts, style), route.partition_ids)
+        return self._finish(question, answer["answer"], answer["metadata"], answer["run_id"], choice, facts, route)
+
+    def ask_stream(self, question: str, version: str | None = None, mode: str | None = None, style: str = "") -> Iterator[dict]:
+        question = question.strip()
+        if not question:
+            raise ValueError("Empty question")
+        choice, facts, route = self.prepare(question, version, mode)
+        yield {"type": "context", "version": choice.__dict__, "timeline": facts, "route": route.__dict__ | {"partition_ids": None}}
+        text = ""
+        for chunk in self.platform.ask_stream(question, route.mode, self.instructions(choice, facts, style), route.partition_ids):
+            if "delta" in chunk:
+                text += chunk["delta"]
+                yield {"type": "delta", "text": chunk["delta"]}
+            elif "progress" in chunk:
+                yield {"type": "progress", "text": chunk["progress"]}
+            elif "final" in chunk:
+                final = chunk["final"] or text
+                yield {"type": "final", **self._finish(question, final, chunk.get("metadata"), chunk.get("run_id"), choice, facts, route)}
+
+    def _finish(self, question, answer, metadata, run_id, choice: VersionChoice, facts, route: Route) -> dict:
+        return {
+            "question": question,
+            "answer": answer,
+            "sources": self.sources_for(answer, metadata),
+            "version": choice.__dict__,
+            "timeline": facts,
+            "mode": route.mode,
+            "categories": route.categories,
+            "route": route.reason,
+            "run_id": run_id,
+        }
+
+    # ------------------------------------------------------------------ sources
+    def sources_for(self, answer: str, metadata) -> list[dict]:
+        """Arlo documents behind an answer: the retriever's citations, in citation order, then URLs in the text."""
+        urls: list[str] = []
+        files: list[str] = []
+        mapping = (metadata or {}).get("citation_mapping") if isinstance(metadata, dict) else None
+        if isinstance(mapping, dict):
+            for _key, cited in sorted(mapping.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999):
+                if isinstance(cited, dict):
+                    if cited.get("citable_url"):
+                        urls.append(cited["citable_url"])
+                    # No URL (internal documents): the chunk's text starts with our header, find the file by title.
+                    elif cited.get("content"):
+                        files.extend(FILE_RE.findall(cited["content"][:400]))
+        urls.extend(u.rstrip(".,;:") for u in URL_RE.findall(answer or ""))
+        urls = list(dict.fromkeys(urls))
+        files = list(dict.fromkeys(files))
+        if not urls and not files:
+            return []
+        keys = list(dict.fromkeys(m for u in urls for m in DOC_LINK_RE.findall(u)))
+        rows = self.db.aql.execute(
+            """FOR d IN arlo_documents
+                 FILTER d.url IN @urls OR d.file_name IN @files OR d._key IN @keys
+                 RETURN KEEP(d, "doc_id", "title", "url", "version", "product", "lifecycle",
+                             "last_modified", "category", "internal", "extra")""",
+            bind_vars={"urls": urls, "files": files, "keys": keys},
+        )
+        found = {r["url"] or r["doc_id"]: r for r in rows}
+        ordered = [found[u] for u in urls if u in found]
+        for r in found.values():  # Arlo document links for internal documents
+            if not r["url"]:
+                r["url"] = f"{self.settings.public_url}/doc/{key_for(r['doc_id'])}"
+        ordered += [r for r in found.values() if r not in ordered]
+        return ordered[:12]
+
+    # ------------------------------------------------------------------ documents
+    def get_document(self, ident: str, max_chars: int = 60000) -> dict | None:
+        db = self.db
+        record = db.collection("arlo_documents").get(key_for(ident)) or db.collection("arlo_documents").get(ident)
+        if not record:
+            rows = list(
+                db.aql.execute(
+                    "FOR d IN arlo_documents FILTER d.url == @x OR d.file_name == @x OR d.doc_id == @x LIMIT 1 RETURN d",
+                    bind_vars={"x": ident},
+                )
+            )
+            record = rows[0] if rows else None
+        if not record:
+            return None
+        text = ""
+        path = self.settings.corpus_dir / record.get("source", "") / record.get("file_name", "")
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+        else:  # running somewhere without the corpus folder: read it from the graph
+            col = self.platform.collection("Documents")
+            if db.has_collection(col):
+                rows = list(db.aql.execute(f"FOR d IN {col} FILTER d.file_name == @f LIMIT 1 RETURN d.content",
+                                           bind_vars={"f": record.get("file_name")}))
+                text = rows[0] if rows else ""
+        clean = {k: v for k, v in record.items() if not k.startswith("_")}
+        clean["text"] = text[:max_chars]
+        clean["truncated"] = len(text) > max_chars
+        return clean
+
+    def find_documents(self, query: str, version: str | None = None, limit: int = 20) -> list[dict]:
+        words = [w for w in re.findall(r"[A-Za-z0-9_.-]{2,}", query.lower())][:6]
+        if not words:
+            return []
+        return list(
+            self.db.aql.execute(
+                """FOR d IN arlo_documents
+                     FILTER d.status == 'loaded'
+                     FILTER @version == null OR d.version == @version OR d.version == ''
+                     LET hay = LOWER(CONCAT(d.title, " ", d.url, " ", d.section))
+                     LET score = SUM(FOR w IN @words RETURN CONTAINS(hay, w) ? 1 : 0)
+                     FILTER score > 0
+                     SORT score DESC, d.title
+                     LIMIT @limit
+                     RETURN KEEP(d, "doc_id", "title", "url", "version", "category", "last_modified", "lifecycle")""",
+                bind_vars={"words": words, "version": version, "limit": limit},
+            )
+        )
+
+
+def _matches(vm: dict, category: str, versions: list[str]) -> bool:
+    """The category holds documents of one of these versions."""
+    own = vm["categories"].get(category)
+    return bool(own and own in versions) or any(v in vm.get("spans", {}).get(category, []) for v in versions)
+
+
+def _unversioned(vm: dict, category: str) -> bool:
+    return not vm["categories"].get(category) and category not in vm.get("spans", {})
+
+
+def _version_key(v: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else 99 for p in v.split("."))
+
+
+_service: QueryService | None = None
+
+
+def get_service() -> QueryService:
+    global _service
+    if _service is None:
+        _service = QueryService()
+    return _service

@@ -1,0 +1,173 @@
+# Arlo source registry: only the sources listed here are synced.
+# Edited by hand or from the admin page. See README.md for the options of each type.
+
+# ---------------------------------------------------------------------------
+# Categories: one per product/version. Each becomes an AutoGraph category
+# (a corpus module), so questions about one version can be limited to it.
+# Names: letters and digits only.
+#
+# strategy:  FullGraphRAG = knowledge graph (LLM reads every chunk; best answers; costs most)
+#            VectorRAG    = chunks + vectors only (cheap)
+#            auto         = keep what AutoGraph's strategizer proposes
+# entity_types: a preset below, a list, or "auto" (keep the strategizer's proposal)
+# ---------------------------------------------------------------------------
+categories:
+  arangodb312:
+    description: ArangoDB 3.12, the current stable release
+    strategy: FullGraphRAG
+    entity_types: docs
+  arangodb4x:
+    description: ArangoDB 4.x, in development (planned)
+    strategy: VectorRAG
+  arangodb311:
+    description: ArangoDB 3.11 (OEM LTS)
+    strategy: VectorRAG
+  arangodb310:
+    description: ArangoDB 3.10 (deprecated)
+    strategy: VectorRAG
+  arangodbhistory:
+    description: Release notes of ArangoDB 3.0 - 3.9 (versions without their own docs)
+    strategy: VectorRAG
+  cdp:
+    description: Arango Contextual Data Platform (AI Suite, AutoGraph, AutoRAG, ...)
+    strategy: FullGraphRAG
+    entity_types: docs
+  ecosystem:
+    description: Drivers, SDKs, integrations, MCP server
+    strategy: FullGraphRAG
+    entity_types: docs
+  amp:
+    description: Arango Managed Platform (cloud)
+    strategy: VectorRAG
+  internal:
+    description: Internal documents (drop folder, uploads, curated links)
+    strategy: FullGraphRAG
+    entity_types: docs
+  roadmap:
+    description: Planned features from Jira / Confluence
+    strategy: FullGraphRAG
+    entity_types: roadmap
+
+entity_type_presets:
+  docs: [PRODUCT, FEATURE, COMPONENT, AQL_FUNCTION, AQL_KEYWORD, API_ENDPOINT, CONFIGURATION_OPTION,
+         INDEX_TYPE, DEPLOYMENT_MODE, DRIVER, CONCEPT, ERROR_CODE, METRIC, TOOL, VERSION]
+  roadmap: [PRODUCT, FEATURE, COMPONENT, RELEASE, CUSTOMER_NEED, TEAM, STATUS, VERSION]
+
+# ---------------------------------------------------------------------------
+# Sources
+# ---------------------------------------------------------------------------
+sources:
+  # The public docs, from source (Markdown in Git), not scraped HTML.
+  # One repo, several sections: each section maps to a product, version and category.
+  - name: arangodb-docs
+    type: git
+    enabled: true
+    owner: Stephen
+    schedule: weekly
+    description: Public ArangoDB and CDP documentation (docs.arango.ai), from its Hugo source
+    repo: https://github.com/arangodb/docs-hugo.git
+    branch: main
+    flavor: hugo                      # Hugo shortcodes and front matter are cleaned up
+    base_url: https://docs.arango.ai/
+    versions_file: site/data/versions.yaml   # gives each version's lifecycle (stable, devel, deprecated)
+    # Every version folder repeats the release notes of all earlier versions. Keep one copy
+    # of each page (its own version's folder first, else the newest), tagged with the version
+    # it describes and put in that version's category; 3.0 - 3.9 go to older_category.
+    release_notes: {folder: release-notes, older_category: arangodbhistory}
+    sections:
+      - {path: site/content/arangodb/3.12, product: arangodb, version: "3.12", category: arangodb312}
+      - {path: site/content/arangodb/4.x, product: arangodb, version: "4.x", category: arangodb4x}
+      - {path: site/content/arangodb/3.11, product: arangodb, version: "3.11", category: arangodb311}
+      - {path: site/content/arangodb/3.10, product: arangodb, version: "3.10", category: arangodb310}
+      - {path: site/content/contextual-data-platform, product: cdp, category: cdp}
+      - {path: site/content/get-started, product: cdp, category: cdp}
+      - {path: site/content/ecosystem, product: ecosystem, category: ecosystem}
+      - {path: site/content/amp, product: amp, category: amp}
+
+  # Internal documents: drop PDFs, Word files, Markdown or text into data/dropbox/.
+  # Uploads approved on the admin page land there too.
+  - name: dropbox
+    type: dropfolder
+    enabled: true
+    internal: true
+    owner: Stephen
+    schedule: daily
+    description: Internal drop folder (data/dropbox) and approved uploads
+    category: internal
+    product: internal
+
+  # URLs added with "Add document" on the admin page, once approved.
+  # Fetched with the configured credentials for GitHub, Jira, Confluence or Google Drive.
+  - name: curated-links
+    type: links
+    enabled: true
+    internal: true
+    owner: Stephen
+    schedule: weekly
+    description: Approved links added from the admin page
+    category: internal
+    product: internal
+
+  # --- Examples, disabled until credentials and scope are agreed --------------
+
+  - name: python-driver
+    type: git
+    enabled: false
+    owner: Stephen
+    schedule: weekly
+    description: python-arango driver docs and examples
+    repo: https://github.com/arangodb/python-arango.git
+    branch: main
+    base_url: https://github.com/arangodb/python-arango/blob/main/
+    sections:
+      - {path: docs, product: ecosystem, category: ecosystem, include: ["**/*.rst", "**/*.md"]}
+
+  - name: roadmap-jira
+    type: jira
+    enabled: false
+    internal: true
+    owner: Stephen
+    schedule: daily
+    description: Roadmap epics from Jira (needs ATLASSIAN_* settings)
+    jql: 'project = ROADMAP AND issuetype = Epic ORDER BY updated DESC'
+    category: roadmap
+    product: roadmap
+    lifecycle: planned
+    # Jira status -> roadmap status shown in answers
+    status_map: {"Idea": idea, "Backlog": idea, "Design": design, "In Progress": in development, "Done": released}
+
+  - name: design-confluence
+    type: confluence
+    enabled: false
+    internal: true
+    owner: Stephen
+    schedule: weekly
+    description: Internal design pages from Confluence (needs ATLASSIAN_* settings)
+    spaces: [ENG]
+    pages: []          # page IDs; add include_children: true to take their child pages too
+    category: internal
+    product: internal
+
+  - name: picked-drive-files
+    type: gdrive
+    enabled: false
+    internal: true
+    owner: Stephen
+    schedule: weekly
+    description: Specific Google Drive files or folders only (needs GOOGLE_SERVICE_ACCOUNT_FILE)
+    files: []          # Drive file IDs
+    folders: []        # Drive folder IDs (direct children only)
+    category: internal
+    product: internal
+
+  - name: arango-blog
+    type: web
+    enabled: false
+    owner: Stephen
+    schedule: weekly
+    description: Selected web pages, only for content not available from source
+    urls: []
+    sitemap: ""
+    include_prefixes: []
+    category: cdp
+    product: cdp

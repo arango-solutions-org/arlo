@@ -1,0 +1,45 @@
+# Asked after every load (and by `arlo smoke`). The answer must contain at least
+# one word of each `expect_any` group. A test is skipped when the categories it
+# needs are not loaded yet.
+
+- question: Which AQL function returns the number of characters in a string?
+  needs_categories: [arangodb312]
+  expect_any: [["CHAR_LENGTH"]]
+
+- question: What does the LIMIT operation do in an AQL query?
+  needs_categories: [arangodb312]
+  expect_any: [["limit"], ["result", "results", "documents", "number"]]
+
+- question: Which index types does ArangoDB 3.12 support?
+  needs_categories: [arangodb312]
+  expect_any: [["persistent"], ["inverted", "vector", "geo", "ttl", "fulltext", "mdi"]]
+
+- question: What is AutoGraph in the Arango Contextual Data Platform?
+  needs_categories: [cdp]
+  expect_any: [["graph", "knowledge"]]
+
+- question: Which drivers does Arango provide?
+  needs_categories: [ecosystem]
+  expect_any: [["python", "java", "go", "javascript", "node"]]
+
+# Version routing: each of these must be answered from that version's docs.
+- question: In ArangoDB 3.11, which storage engine does the server use?
+  needs_categories: [arangodb311]
+  expect_any: [["rocksdb"]]
+
+- question: In ArangoDB 3.10, how do I create a persistent index with arangosh?
+  needs_categories: [arangodb310]
+  expect_any: [["ensureIndex", "ensure_index", "persistent"]]
+
+- question: What is planned for ArangoDB 4.x?
+  needs_categories: [arangodb4x]
+  expect_any: [["4."]]
+
+- question: How do I create a deployment on the Arango Managed Platform?
+  needs_categories: [amp]
+  expect_any: [["deployment"]]
+
+# Release notes of versions without their own docs (3.0 - 3.9) live in arangodbhistory.
+- question: Which new index type did ArangoDB 3.5 introduce for expiring documents?
+  needs_categories: [arangodbhistory]
+  expect_any: [["TTL", "time-to-live"]]
