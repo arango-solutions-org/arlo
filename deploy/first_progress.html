@@ -81,7 +81,7 @@
     <thead><tr><th>Major Work Item</th><th>Status</th><th>ETC / Tokens</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td>Build Arlo v1 (collection, loader, query service, web UI, admin page, MCP server, CLI)</td><td><span class="s done">Done</span></td><td>—</td><td>Tested end to end on a throwaway local setup, then removed. 15 unit tests pass.</td></tr>
-      <tr><td>Switch to the shared demo server</td><td><span class="s done">Done</span></td><td>—</td><td>Read-only checks never create anything there. You log in as <code>root</code>; a dedicated <code>arlo</code> user would be safer.</td></tr>
+      <tr><td>Switch to the shared demo server (ARANGO_URL)</td><td><span class="s done">Done</span></td><td>—</td><td>Read-only checks never create anything there. A dedicated <code>arlo</code> database user would be safer.</td></tr>
       <tr><td><code>arlo backup</code> command</td><td><span class="s done">Done</span></td><td>22 s / 66 MB for <code>cdp</code></td><td>Writes to <code>./backups/</code> on your laptop. About 0.5 GB expected once everything is loaded.</td></tr>
       <tr><td>Collect docs from the docs repo into the local corpus</td><td><span class="s done">Done</span></td><td>Free, about 10 s</td><td>2,121 pages across 3.10, 3.11, 3.12, 4.x, CDP, ecosystem and AMP. Repo is current (2026-11-13).</td></tr>
       <tr id="row-cdp"><td>Load <code>cdp</code> (CDP docs)</td><td><span class="s done">Done</span></td><td>About 35 min / ~291k tokens</td><td>Full graph. 114 pages, 11,347 entities. Retriever running, smoke test passed, backed up. One thin partition moved to embeddings-only.</td></tr>
