@@ -1,4 +1,8 @@
-# Weekly sync on Kubernetes (BYOC)
+# Weekly sync as a Kubernetes CronJob
+
+> On the data platform, use **[deploy/byoc](../byoc/README.md)** instead: Arlo runs as a
+> Container Manager service with the weekly sync built in, and needs no cluster access.
+> This CronJob is for clusters where you have `kubectl` access.
 
 `arlo-sync.yaml` runs `arlo sync` every **Saturday 00:00 UTC** as an ephemeral CronJob.
 Each run starts with an empty disk and:
