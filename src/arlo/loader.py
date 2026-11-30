@@ -22,7 +22,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .cdp import Platform, get_field
+from .cdp import Platform, PlatformError, get_field
 from .corpus import Corpus
 from .documents import now_iso
 from .registry import Registry, load_registry
@@ -51,6 +51,10 @@ class CategoryPlan:
             f"{self.category} ({state}): +{len(self.add)} add, ~{len(self.change)} replace, "
             f"-{len(self.remove)} remove" + (f", {len(self.pending)} to import" if self.pending else "")
         )
+
+
+UPDATE_BATCH = 25  # pages per incremental graph update
+STALE_HASH = "stale"  # in the graph, but an older version than the corpus: replace
 
 
 def plan_load(corpus: Corpus, loaded: dict[str, dict], built: set[str], categories: list[str] | None, max_new: int | None) -> dict[str, CategoryPlan]:
@@ -222,21 +226,41 @@ def load(
 
             to_import: list[str] = []
             if p.change:
-                files = []
-                for doc_id in p.change:
-                    file_id = upload(doc_id)
-                    files.append((corpus.documents[doc_id]["file_name"], file_id))
-                    record(doc_id, "uploaded", file_id)
-                outcome = platform.igu_update(name, files)
-                failed = {get_field(f, "file") for f in outcome if get_field(f, "error")}
-                for doc_id in p.change:
-                    if corpus.documents[doc_id]["file_name"] in failed:
-                        result["skipped"].append(doc_id)
-                    else:
-                        set_status([doc_id], "inserted")
-                        to_import.append(doc_id)
-                result["replaced"] = len(p.change) - len(failed)
-                log(f"   ~ replaced {result['replaced']}" + (f", {len(failed)} failed" if failed else ""))
+                # In batches: one update of hundreds of pages can fail as a whole on the platform
+                # ("delete failed and no artifacts are deleted"), and a failed batch then costs little.
+                replaced, failed_docs, failures_in_a_row = 0, [], 0
+                for i in range(0, len(p.change), UPDATE_BATCH):
+                    batch = p.change[i : i + UPDATE_BATCH]
+                    files = []
+                    for doc_id in batch:
+                        file_id = upload(doc_id)
+                        files.append((corpus.documents[doc_id]["file_name"], file_id))
+                        record(doc_id, "uploaded", file_id)
+                    try:
+                        outcome = platform.igu_update(name, files)
+                        failures_in_a_row = 0
+                    except PlatformError as exc:
+                        log(f"   ! update of {len(batch)} pages failed: {exc}")
+                        outcome = [{"file": n, "error": str(exc)} for n, _f in files]
+                        failures_in_a_row += 1
+                    failed = {get_field(f, "file") for f in outcome if get_field(f, "error")}
+                    for doc_id in batch:
+                        if corpus.documents[doc_id]["file_name"] in failed:
+                            # The graph still has the previous version: replace it next time.
+                            docs_col.update({"_key": key_for(doc_id), "status": "loaded", "hash": STALE_HASH})
+                            failed_docs.append(doc_id)
+                        else:
+                            set_status([doc_id], "inserted")
+                            to_import.append(doc_id)
+                            replaced += 1
+                    if failures_in_a_row >= 2:
+                        rest = p.change[i + UPDATE_BATCH :]
+                        log(f"   ! two updates in a row failed: stopping; {len(rest)} pages left for the next run")
+                        failed_docs += rest
+                        break
+                result["replaced"] = replaced
+                result["skipped"].extend(failed_docs)
+                log(f"   ~ replaced {replaced}" + (f", {len(failed_docs)} not replaced (retried next run)" if failed_docs else ""))
 
             if p.add:
                 files, by_name = [], {}
