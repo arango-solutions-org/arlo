@@ -289,6 +289,7 @@ class Platform:
         """
         overrides = overrides or {}
         changed = 0
+        stuck: list[str] = []
         for rag in self.strategies(db, category):
             partition = rag["rag_partition_id"]
             want_type = overrides.get(partition) or (
@@ -303,7 +304,18 @@ class Platform:
                 self.log(f"   . strategy {partition}: {rag.get('strategy_type')} -> {want_type} (override for this partition)")
             else:
                 changed += 1
-            self.set_strategy(rag, want_type, want_types)
+            try:
+                self.set_strategy(rag, want_type, want_types)
+            except Exception as exc:
+                # A reclustered partition (`..._b`) whose cluster the strategizer no longer serves:
+                # it keeps its strategy rather than stopping the whole import.
+                if "does not exist" not in str(exc):
+                    raise
+                stuck.append(f"{partition} ({rag.get('strategy_type')})")
+                changed -= partition not in overrides
+        if stuck:
+            self.log(f"   ! strategy cannot be changed on {len(stuck)} partitions of `{category}` (left as they are): "
+                     + ", ".join(stuck[:8]) + (" ..." if len(stuck) > 8 else ""))
         if changed:
             what = f"{strategy}" + (f" with {len(entity_types)} entity types" if entity_types and strategy == "FullGraphRAG" else "")
             self.log(f"   . strategy set on {changed} partitions of `{category}`: {what}")
