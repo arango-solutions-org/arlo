@@ -9,6 +9,7 @@ The `arlo` command.
     arlo timeline [--full]                           (re)build the feature timeline, release dates, capabilities
     arlo capabilities [--product cdp] [--json]       the capability groups, their features and status
     arlo smoke                                       ask the known smoke-test questions
+    arlo corpus-state status|save|restore            the corpus folder kept in the database
     arlo serve [--host H] [--port P]                 query service + UI + admin page
     arlo mcp                                         MCP server (stdio) for Claude
     arlo recluster PARTITION...                      rebuild communities of partitions that changed a lot
@@ -138,6 +139,23 @@ def cmd_capabilities(args) -> int:
     return 0
 
 
+def cmd_corpus_state(args) -> int:
+    from .settings import get_settings
+    from .state import corpus_status, restore_corpus, save_corpus
+    from .store import get_db
+
+    settings = get_settings()
+    db = get_db(settings)
+    if args.action == "save":
+        result = save_corpus(db, settings, _err)
+    elif args.action == "restore":
+        result = restore_corpus(db, settings, _err, force=args.force)
+    else:
+        result = corpus_status(db, settings)
+    print(json.dumps(result, indent=1))
+    return 0
+
+
 def cmd_smoke(args) -> int:
     from .smoke import run_smoke_tests
 
@@ -263,6 +281,11 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_capabilities)
 
     sub.add_parser("smoke", help="run the smoke-test questions").set_defaults(fn=cmd_smoke)
+
+    p = sub.add_parser("corpus-state", help="the corpus folder kept in the database (for ephemeral sync containers)")
+    p.add_argument("action", choices=["status", "save", "restore"])
+    p.add_argument("--force", action="store_true", help="restore even when the local copy looks current")
+    p.set_defaults(fn=cmd_corpus_state)
 
     p = sub.add_parser("serve", help="run the query service, UI and admin page")
     p.add_argument("--host", default="127.0.0.1")

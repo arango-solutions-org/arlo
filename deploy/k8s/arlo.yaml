@@ -67,34 +67,4 @@ spec:
   selector: {app: arlo-api}
   ports: [{port: 8080, targetPort: 8080}]
 ---
-# The scheduled sync: weekly (Sunday 00:00). Daily at most: "0 0 * * *".
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: arlo-sync
-spec:
-  schedule: "0 0 * * 0"
-  concurrencyPolicy: Forbid
-  jobTemplate:
-    spec:
-      backoffLimit: 0
-      template:
-        spec:
-          restartPolicy: Never
-          securityContext: {runAsUser: 10001, fsGroup: 10001}
-          # Shares the data volume with the API (ReadWriteOnce: schedule both on one node,
-          # or use ReadWriteMany storage).
-          containers:
-            - name: sync
-              image: arlo:1.0
-              args: ["sync", "--trigger", "schedule"]
-              envFrom:
-                - configMapRef: {name: arlo-config}
-                - secretRef: {name: arlo-secrets}
-              volumeMounts: [{name: data, mountPath: /data}]
-              resources:
-                requests: {cpu: 200m, memory: 512Mi}
-                limits: {memory: 2Gi}
-          volumes:
-            - name: data
-              persistentVolumeClaim: {claimName: arlo-data}
+# The scheduled sync is a separate, ephemeral CronJob without this volume: deploy/k8s/arlo-sync.yaml.

@@ -29,6 +29,7 @@ from .settings import Settings, get_settings
 
 DOCUMENT_COLLECTIONS = [
     "arlo_documents",
+    "arlo_corpus_files",  # the corpus folder, for ephemeral sync containers (state.py)
     "arlo_categories",
     "arlo_sync_runs",
     "arlo_changes",

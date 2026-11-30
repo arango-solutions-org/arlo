@@ -20,7 +20,11 @@ def run_smoke_tests(settings: Settings | None = None, log: Log = print, path=Non
     from .query import QueryService
 
     settings = settings or get_settings()
-    path = path or REPO_ROOT / "config" / "smoke_questions.yaml"
+    if path is None:
+        # Next to sources.yaml (/app/config in the image); the repository's config/ otherwise.
+        path = settings.sources_file.parent / "smoke_questions.yaml"
+        if not path.is_file():
+            path = REPO_ROOT / "config" / "smoke_questions.yaml"
     if not path.is_file():
         return {"skipped": "no smoke_questions.yaml"}
     tests = yaml.safe_load(path.read_text(encoding="utf-8")) or []

@@ -112,6 +112,10 @@ class Settings:
     # local scored best on the smoke and spot-check questions (2026-11-17); unified is ~3x faster.
     query_mode: str = "local"
 
+    # Keep the corpus folder (manifest, page files) in the database too, so a sync in an
+    # ephemeral container restores it first and saves it after collecting (state.py).
+    corpus_in_db: bool = True
+
     # Where `arlo backup` writes (a folder per backup)
     backup_dir: Path = REPO_ROOT / "backups"
 
@@ -187,6 +191,7 @@ def get_settings() -> Settings:
         google_service_account_file=env("GOOGLE_SERVICE_ACCOUNT_FILE", ""),
         backup_dir=_path("ARLO_BACKUP_DIR", REPO_ROOT / "backups"),
         query_mode=env("ARLO_QUERY_MODE", "local") or "local",
+        corpus_in_db=_bool("ARLO_CORPUS_IN_DB", True),
     )
     if not settings.verify_tls:
         try:

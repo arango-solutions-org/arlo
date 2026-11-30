@@ -1,0 +1,85 @@
+# Arlo's weekly sync as an ephemeral Kubernetes CronJob (Arango's bring-your-own-container
+# environment, or any cluster). Every Saturday 00:00 UTC it:
+#   - fetches the latest Arlo code from GitHub (ARLO_CODE_REF, default main) and runs it,
+#     falling back to the code in the image if that fails
+#   - restores the corpus state from the `arlo` database (no persistent volume)
+#   - collects doc changes, loads them into CDP, runs the smoke test, updates the timeline
+#   - saves the corpus state back to the database
+#
+# Before applying (see deploy/k8s/README-sync.md):
+#   1. replace <REGISTRY> below with the registry the cluster pulls from
+#   2. set ARANGO_URL in the ConfigMap
+#   3. create the Secret:
+#        kubectl -n <namespace> create secret generic arlo-sync-secrets \
+#          --from-literal=ARANGO_USERNAME=... --from-literal=ARANGO_PASSWORD=... \
+#          --from-literal=OPENAI_API_KEY=... --from-literal=GITHUB_TOKEN=...
+#   4. kubectl -n <namespace> apply -f deploy/k8s/arlo-sync.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: arlo-sync-config
+  labels: {app: arlo-sync}
+data:
+  ARANGO_URL: "https://<platform-host>:8529"   # inside the platform's cluster, its internal service URL
+  ARANGO_VERIFY_TLS: "true"
+  ARLO_DB_NAME: arlo
+  ARLO_PROJECT: arlokb
+  ARLO_DATA_DIR: /data
+  ARLO_CORPUS_IN_DB: "true"      # restore/save the corpus in the database (required without a volume)
+  ARLO_CODE_REPO: https://github.com/arango-solutions-org/arlo.git
+  ARLO_CODE_REF: main            # branch or tag to run; "" = the image's own code
+  HOME: /tmp
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: arlo-sync
+  labels: {app: arlo-sync}
+spec:
+  schedule: "0 0 * * 6"          # Saturday 00:00
+  timeZone: Etc/UTC              # Kubernetes 1.27+
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0              # a failed sync is resumed by the next one; no blind retries
+      activeDeadlineSeconds: 43200 # 12 h: a release week can mean a large graph rebuild
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: {app: arlo-sync}
+        spec:
+          restartPolicy: Never
+          # imagePullSecrets: [{name: <registry-secret>}]   # for a private registry
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: sync
+              image: <REGISTRY>/arlo:1.1.0
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "arlo.bootstrap"]
+              args: ["sync", "--trigger", "schedule"]
+              envFrom:
+                - configMapRef: {name: arlo-sync-config}
+                - secretRef: {name: arlo-sync-secrets}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: data, mountPath: /data}
+                - {name: tmp, mountPath: /tmp}
+              resources:
+                requests: {cpu: 250m, memory: 512Mi}
+                limits: {memory: 2Gi}
+          volumes:
+            - name: data           # scratch only: the docs checkout and the corpus, gone after the run
+              emptyDir: {sizeLimit: 3Gi}
+            - name: tmp            # the latest code from GitHub
+              emptyDir: {sizeLimit: 1Gi}

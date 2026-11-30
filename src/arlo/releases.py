@@ -103,9 +103,13 @@ def parse_cdp_release_notes(text: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------- sources
+def changelog_cache(settings: Settings, repo: str, branch: str):
+    return settings.cache_dir / "changelog" / f"{repo.replace('/', '_')}_{branch}.txt"
+
+
 def fetch_changelog(settings: Settings, repo: str, branch: str, log: Log, refresh: bool = True) -> str:
     """The CHANGELOG of one branch; the cached copy when not refreshing or GitHub cannot be reached."""
-    cache = settings.cache_dir / "changelog" / f"{repo.replace('/', '_')}_{branch}.txt"
+    cache = changelog_cache(settings, repo, branch)
     if not refresh and cache.is_file():
         return cache.read_text(encoding="utf-8")
     request = urllib.request.Request(CHANGELOG_URL.format(repo=repo, branch=branch), headers={"User-Agent": "arlo"})
@@ -170,9 +174,19 @@ def update_versions(db, settings: Settings, log: Log) -> dict:
         repo = source.options.get("changelog_repo")
         if repo and source.options.get("versions_file"):
             lifecycles = hugo.lifecycles_from_versions_file(checkout / source.options["versions_file"])
+            # Dates already recorded: history branches of those lines need no download
+            # (an ephemeral container has no CHANGELOG cache).
+            known = {r["name"]: r for r in db.aql.execute(
+                "FOR v IN arlo_versions FILTER v.product == 'arangodb' AND v.release_date_precision == 'day' "
+                "RETURN KEEP(v, 'name', 'line', 'release_date')")}
+            dated_lines = {r["line"] for r in known.values()}
             for branch, refresh in changelog_branches(repo, lifecycles, log).items():
+                if not refresh and line_of(branch) in dated_lines and not changelog_cache(settings, repo, branch).is_file():
+                    continue
                 for name, day in parse_changelog(fetch_changelog(settings, repo, branch, log, refresh)).items():
                     arangodb_dates.setdefault(name, day)
+            for name, r in known.items():
+                arangodb_dates.setdefault(name, r["release_date"])
             arangodb_dates = {n: d for n, d in arangodb_dates.items() if plausible(n, d, arangodb_dates)}
         notes = (source.options.get("versions_page") or {}).get("cdp_release_notes")
         if notes and (checkout / notes).is_file():

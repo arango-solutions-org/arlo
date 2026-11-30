@@ -6,6 +6,10 @@
     load      push the differences into CDP (see loader.py)
     timeline  update the feature timeline from changed release notes (see timeline.py)
 
+With ARLO_CORPUS_IN_DB (the default) the corpus folder is restored from the database
+before collecting and saved back right after (state.py), so a sync can run in an
+ephemeral container.
+
 Only one sync runs at a time (a lock file), whether started from cron, the CLI
 or the admin page's Sync now button: they all run this same code.
 """
@@ -162,8 +166,16 @@ def run_sync(
 
     with sync_lock(settings):
         try:
+            if db is not None and settings.corpus_in_db:
+                from .state import restore_corpus
+
+                restore_corpus(db, settings, say)  # an ephemeral container starts empty
             corpus = Corpus(settings.corpus_dir)
             changesets = collect(settings, registry, corpus, only=sources, full=full, log=say)
+            if db is not None and settings.corpus_in_db:
+                from .state import save_corpus
+
+                save_corpus(db, settings, say)
             run["collect"] = [c.as_dict() for c in changesets]
             if db is not None:
                 from .store import log_change

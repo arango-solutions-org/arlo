@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arlo"
-version = "1.0.0"
+version = "1.1.0"
 description = "Ask questions about ArangoDB and the Arango Contextual Data Platform, answered with GraphRAG on CDP."
 readme = "README.md"
 requires-python = ">=3.12"
