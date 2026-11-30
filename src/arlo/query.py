@@ -23,7 +23,7 @@ from .cdp import Platform
 from .documents import version_key
 from .settings import Settings, get_settings
 from .store import get_db, key_for
-from .facts import capability_facts, range_facts, release_facts
+from .facts import capability_facts, marker_facts, range_facts, release_facts
 from .timeline import timeline_facts
 
 # ArangoDB versions: 2.x, 3.x, 4.x (so "GPT-5.4" or "1.5 GB" are not taken for versions).
@@ -206,8 +206,16 @@ class QueryService:
         ids = [p for c in wanted for p in partitions.get(c, [])]
         return ids or None
 
-    def instructions(self, choice: VersionChoice, facts: list[str], extra: str = "") -> str:
-        if choice.default and choice.used:
+    def instructions(self, choice: VersionChoice, facts: list[str], extra: str = "", question: str = "") -> str:
+        from .facts import products_in
+
+        if choice.default and products_in(question) == ["cdp"]:
+            rule = (
+                "The question is about the Arango Contextual Data Platform (CDP). Its releases (such as 4.3.0) are "
+                "numbered separately from ArangoDB's: answer for the current CDP release, and name an ArangoDB "
+                "version only if the question asks about the database itself."
+            )
+        elif choice.default and choice.used:
             rule = (
                 f"No version was named, so answer for the latest stable release, ArangoDB {choice.used[0]}. "
                 "Mention it when behaviour differs in other versions."
@@ -228,7 +236,7 @@ class QueryService:
                      "deprecated or removed something). Answer from these facts first and state them exactly (an exact "
                      "release such as 3.12.1 with its date, not only its release line); the documents add detail. When "
                      "the documents are less specific or disagree, the facts win. Cite them as \"Arlo release history\" "
-                     "or \"Arlo feature timeline\":\n")
+                     "or \"Arlo feature timeline\"; lines starting with \"Docs:\" are the documentation's own version markers:\n")
             text += "\n".join(f"- {f}" for f in facts)
         if extra:
             text += "\n\n" + extra
@@ -278,6 +286,10 @@ class QueryService:
                 facts += extra(self.db, question)
             except Exception:  # a fact source must never break answering
                 pass
+        try:
+            facts += marker_facts(self.settings.corpus_dir, question)
+        except Exception:
+            pass
         route = self.route(question, choice, mode)
         if route.categories == ["amp"]:
             choice = VersionChoice()  # the managed platform has no ArangoDB version of its own
@@ -288,7 +300,7 @@ class QueryService:
         if not question:
             raise ValueError("Empty question")
         choice, facts, route = self.prepare(question, version, mode)
-        answer = self.platform.ask(question, route.mode, self.instructions(choice, facts, style), route.partition_ids)
+        answer = self.platform.ask(question, route.mode, self.instructions(choice, facts, style, question), route.partition_ids)
         return self._finish(question, answer["answer"], answer["metadata"], answer["run_id"], choice, facts, route)
 
     def ask_stream(self, question: str, version: str | None = None, mode: str | None = None, style: str = "") -> Iterator[dict]:
@@ -298,7 +310,7 @@ class QueryService:
         choice, facts, route = self.prepare(question, version, mode)
         yield {"type": "context", "version": choice.__dict__, "timeline": facts, "route": route.__dict__ | {"partition_ids": None}}
         text = ""
-        for chunk in self.platform.ask_stream(question, route.mode, self.instructions(choice, facts, style), route.partition_ids):
+        for chunk in self.platform.ask_stream(question, route.mode, self.instructions(choice, facts, style, question), route.partition_ids):
             if "delta" in chunk:
                 text += chunk["delta"]
                 yield {"type": "delta", "text": chunk["delta"]}

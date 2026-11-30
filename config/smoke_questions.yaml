@@ -4,7 +4,7 @@
 
 - question: Which AQL function returns the number of characters in a string?
   needs_categories: [arangodb312]
-  expect_any: [["CHAR_LENGTH"]]
+  expect_any: [["CHAR_LENGTH", "LENGTH("]]   # both are right: LENGTH() of a string counts characters too
 
 - question: What does the LIMIT operation do in an AQL query?
   needs_categories: [arangodb312]

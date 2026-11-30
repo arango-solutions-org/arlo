@@ -178,3 +178,69 @@ def capability_facts(db, question: str, limit: int = 120) -> list[str]:
             + (f", and {len(current) - limit} more." if len(current) > limit else ".")
         )
     return facts
+
+
+# ---------------------------------------------------------------------------- version markers in the docs
+# The docs mark additions and removals where they are described:
+#   <small>Introduced in: v3.11.11, v3.12.2</small>   Removed in: v3.12.0   Introduced in: v3.11.14-1
+MARKER_RE = re.compile(r"(Introduced|Deprecated|Removed|Changed) in: ([^<\n]+)")
+MARKER_VERSION_RE = re.compile(r"v?(\d+\.\d+\.\d+(?:-\d+)?)")
+HEADING_RE = re.compile(r"^#{1,6}\s+(.*)")
+_marker_index: dict = {"key": None, "rows": []}
+
+
+def _marker_rows(corpus_dir) -> list[dict]:
+    """Every marker of the corpus: {version, event, heading, text, title, file}; cached per manifest version."""
+    from pathlib import Path
+
+    manifest = Path(corpus_dir) / "manifest.json"
+    key = manifest.stat().st_mtime if manifest.is_file() else None
+    if key is None:
+        return []
+    if _marker_index["key"] == key:
+        return _marker_index["rows"]
+    rows = []
+    for path in Path(corpus_dir).rglob("*.md"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if " in: " not in text:
+            continue
+        lines = text.splitlines()
+        title = HEADING_RE.match(lines[0]).group(1) if lines and HEADING_RE.match(lines[0]) else path.stem
+        heading = title
+        for i, line in enumerate(lines):
+            if (h := HEADING_RE.match(line)) and i > 0:
+                heading = h.group(1).strip()
+                continue
+            m = MARKER_RE.search(line)
+            if not m:
+                continue
+            body = []
+            for nxt in lines[i + 1 : i + 12]:
+                if HEADING_RE.match(nxt) or MARKER_RE.search(nxt):
+                    break
+                if nxt.strip():
+                    body.append(nxt.strip())
+            snippet = re.sub(r"\s+", " ", " ".join(body))[:300]
+            for version in MARKER_VERSION_RE.findall(m.group(2)):
+                rows.append({"version": version, "event": m.group(1).lower(), "heading": heading,
+                             "text": snippet, "title": title, "file": path.name})
+    _marker_index.update(key=key, rows=rows)
+    return rows
+
+
+def marker_facts(corpus_dir, question: str, limit: int = 15) -> list[str]:
+    """For each release the question names (3.12.14, 3.11.14-1): what the docs say was introduced, removed ... in it."""
+    named = [v for v in versions_in(question) if re.fullmatch(r"\d+\.\d+\.\d+(-\d+)?", v)][:2]
+    if not named:
+        return []
+    facts, seen = [], set()
+    for version in named:
+        found = [r for r in _marker_rows(corpus_dir) if r["version"] == version]
+        for r in sorted(found, key=lambda r: (r["event"] != "introduced", r["heading"])):
+            if (r["event"], r["heading"], r["text"][:80]) in seen:
+                continue  # the same passage in another version's copy of the docs
+            seen.add((r["event"], r["heading"], r["text"][:80]))
+            facts.append(f"Docs: {r['event']} in v{version}: {r['heading']} ({r['title']}): {r['text']}")
+            if len(facts) >= limit:
+                return facts
+    return facts
