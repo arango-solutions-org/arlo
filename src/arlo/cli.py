@@ -50,12 +50,23 @@ def cmd_collect(args) -> int:
 
 
 def cmd_load(args) -> int:
-    from .loader import load
+    import uuid
+    from contextlib import nullcontext
 
-    summary = load(
-        log=_err, categories=args.category or None, dry_run=args.dry_run,
-        max_new_per_category=args.max_new, smoke=not args.no_smoke,
-    )
+    from .loader import load
+    from .sync import db_lock
+
+    db = None
+    if not args.dry_run:
+        from .store import get_db
+
+        db = get_db()
+    # The same lock as `arlo sync`: a scheduled sync must not load at the same time.
+    with db_lock(db, "load-" + uuid.uuid4().hex[:8]) if db is not None else nullcontext():
+        summary = load(
+            log=_err, categories=args.category or None, dry_run=args.dry_run,
+            max_new_per_category=args.max_new, smoke=not args.no_smoke,
+        )
     if args.json:
         print(json.dumps(summary, indent=1, default=str))
     return 0

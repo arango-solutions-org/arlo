@@ -7,6 +7,17 @@ LLM credentials of its own: reaching the query service (laptop, VPN) is the
 access control.
 
     claude mcp add arlo -- arlo mcp
+
+Arlo on the data platform (the Container Manager service): point ARLO_API_URL at the
+service's route and give a platform login; the platform authenticates every request,
+and the token (valid for a limited time) is fetched and renewed here:
+
+    claude mcp add arlo \
+      -e ARLO_API_URL=https://<platform>:8529/_service/uds/_db/arlo/arlo \
+      -e ARLO_API_USERNAME=<user> -e ARLO_API_PASSWORD=<password> \
+      -- arlo mcp
+
+(ARLO_API_TOKEN instead passes a fixed token.)
 """
 from __future__ import annotations
 
@@ -36,18 +47,46 @@ mcp = MCPServer(
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
 
-def _get(path: str, **params):
-    response = requests.get(f"{API_URL}{path}", params=params, timeout=TIMEOUT)
+VERIFY_TLS = os.environ.get("ARLO_API_VERIFY_TLS", os.environ.get("ARANGO_VERIFY_TLS", "true")).lower() not in ("0", "false", "no")
+_token = {"value": os.environ.get("ARLO_API_TOKEN", "")}
+
+
+def _login() -> str:
+    """A platform token from ARLO_API_USERNAME / ARLO_API_PASSWORD (POST /_open/auth on the platform)."""
+    user, password = os.environ.get("ARLO_API_USERNAME", ""), os.environ.get("ARLO_API_PASSWORD", "")
+    if not user:
+        return ""
+    from urllib.parse import urlsplit
+
+    base = urlsplit(API_URL)
+    response = requests.post(f"{base.scheme}://{base.netloc}/_open/auth", json={"username": user, "password": password},
+                             timeout=30, verify=VERIFY_TLS)
     if response.status_code >= 400:
-        raise RuntimeError(f"Arlo query service: {response.status_code} {response.text[:300]}")
-    return response.json()
+        raise RuntimeError(f"Platform login failed: {response.status_code} {response.text[:200]}")
+    return response.json().get("jwt", "")
+
+
+def _request(method: str, path: str, **kwargs):
+    for attempt in range(2):
+        if not _token["value"] and os.environ.get("ARLO_API_USERNAME"):
+            _token["value"] = _login()
+        headers = {"Authorization": f"bearer {_token['value']}"} if _token["value"] else {}
+        response = requests.request(method, f"{API_URL}{path}", headers=headers, timeout=TIMEOUT, verify=VERIFY_TLS, **kwargs)
+        if response.status_code == 401 and attempt == 0 and os.environ.get("ARLO_API_USERNAME"):
+            _token["value"] = ""  # expired: log in again once
+            continue
+        if response.status_code >= 400:
+            raise RuntimeError(f"Arlo query service: {response.status_code} {response.text[:300]}")
+        return response.json()
+    raise RuntimeError("Arlo query service: not authorized (check ARLO_API_USERNAME / ARLO_API_PASSWORD)")
+
+
+def _get(path: str, **params):
+    return _request("get", path, params=params)
 
 
 def _post(path: str, data: dict):
-    response = requests.post(f"{API_URL}{path}", json=data, timeout=TIMEOUT)
-    if response.status_code >= 400:
-        raise RuntimeError(f"Arlo query service: {response.status_code} {response.text[:300]}")
-    return response.json()
+    return _request("post", path, json=data)
 
 
 def _format_answer(result: dict) -> str:

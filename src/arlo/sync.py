@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import fcntl
 import json
+import threading
+import time
 import traceback
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from .connectors import CONNECTORS
 from .corpus import ChangeSet, Corpus
@@ -130,6 +132,52 @@ def collect(
     return results
 
 
+LOCK_KEY = "lock_sync"
+LOCK_TTL = 900  # seconds without a heartbeat before a lock counts as abandoned (a killed pod)
+
+
+@contextmanager
+def db_lock(db, holder: str):
+    """
+    One sync at a time across machines (a laptop, the platform's service, a cron job):
+    a lock document with a heartbeat. A holder that died leaves it to expire.
+    """
+    import socket
+
+    from arango.exceptions import DocumentInsertError
+
+    col = db.collection("arlo_categories")
+    doc = {"_key": LOCK_KEY, "kind": "lock", "holder": holder, "host": socket.gethostname(),
+           "started_at": now_iso(), "expires": time.time() + LOCK_TTL}
+    try:
+        col.insert(doc)
+    except DocumentInsertError:
+        current = col.get(LOCK_KEY) or {}
+        if current.get("expires", 0) > time.time():
+            raise SyncBusy(f"Another sync is running (on {current.get('host')}, since {current.get('started_at')}).")
+        col.replace(doc | {"_rev": current["_rev"]}, check_rev=True)  # take over an abandoned lock
+    stop = threading.Event()
+
+    def heartbeat() -> None:
+        while not stop.wait(60):
+            try:
+                col.update({"_key": LOCK_KEY, "expires": time.time() + LOCK_TTL})
+            except Exception:
+                pass
+
+    beat = threading.Thread(target=heartbeat, daemon=True)
+    beat.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        try:
+            if (col.get(LOCK_KEY) or {}).get("holder") == holder:
+                col.delete(LOCK_KEY)
+        except Exception:
+            pass
+
+
 def run_sync(
     sources: list[str] | None = None,
     full: bool = False,
@@ -164,7 +212,19 @@ def run_sync(
     if db is not None:
         db.collection("arlo_sync_runs").insert(_without_log(run))
 
-    with sync_lock(settings):
+    locks = ExitStack()
+    try:
+        locks.enter_context(sync_lock(settings))
+        if db is not None:
+            locks.enter_context(db_lock(db, run["_key"]))
+    except SyncBusy as exc:
+        locks.close()
+        run.update(status="busy", error=str(exc), finished_at=now_iso())
+        say(f"! {exc}")
+        if db is not None:
+            db.collection("arlo_sync_runs").update(_without_log(run, keep_tail=50))
+        raise
+    with locks:
         try:
             if db is not None and settings.corpus_in_db:
                 from .state import restore_corpus

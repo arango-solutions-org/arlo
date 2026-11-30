@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask Arlo</title>
+<link rel="stylesheet" href="static/style.css">
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<style>
+  body { min-height: 100vh; }
+  .ask-top { display: flex; justify-content: flex-end; gap: 16px; padding: 12px 20px; font-size: 14px; }
+  .ask-top a { color: var(--muted); text-decoration: none; }
+  .ask-top a:hover { color: var(--text); }
+
+  .landing { display: flex; flex-direction: column; align-items: center; padding: 14vh 16px 0; }
+  .wordmark { font-size: 56px; font-weight: 700; letter-spacing: -1.5px; margin: 0; }
+  .wordmark span { color: var(--accent); }
+  .tagline { color: var(--muted); margin: 4px 0 28px; text-align: center; }
+
+  .searchbar { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 680px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 28px; padding: 6px 8px 6px 20px;
+    box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+  .searchbar:focus-within { box-shadow: 0 2px 10px rgba(0,0,0,.16); }
+  .searchbar input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text);
+    font: inherit; font-size: 17px; padding: 8px 0; }
+  .searchbar select { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; max-width: 130px; }
+  .searchbar button { border: 0; border-radius: 20px; padding: 9px 18px; background: var(--accent); color: var(--accent-ink);
+    font: inherit; font-weight: 600; cursor: pointer; }
+  .searchbar button:disabled { opacity: .6; cursor: default; }
+
+  .examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 720px; margin-top: 22px; }
+  .examples button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 16px;
+    padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  .examples button:hover { border-color: var(--accent); }
+
+  .results-head { display: flex; align-items: center; gap: 20px; padding: 8px 20px 14px; border-bottom: 1px solid var(--border); }
+  .results-head .wordmark { font-size: 26px; letter-spacing: -.5px; cursor: pointer; }
+  .results-head .searchbar { max-width: 720px; box-shadow: none; }
+  .results { max-width: 760px; padding: 18px 20px 60px; margin-left: 126px; }
+  @media (max-width: 900px) { .results { margin-left: 0; } .results-head { flex-wrap: wrap; } }
+
+  .overview { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; margin-bottom: 22px; }
+  .overview h2 { font-size: 14px; font-weight: 600; color: var(--muted); margin: 0 0 8px; display: flex; gap: 8px; align-items: center; }
+  .overview .answer { font-size: 15.5px; }
+  .overview .answer p:first-child { margin-top: 0; }
+  .overview .answer pre { overflow-x: auto; }
+  .overview .chips { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .overview details { margin-top: 10px; font-size: 14px; }
+  .overview details ul { margin: 6px 0 0; padding-left: 18px; }
+
+  .result { margin: 0 0 24px; }
+  .result .crumb { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .result a.title { display: inline-block; font-size: 19px; line-height: 1.3; color: var(--accent); text-decoration: none; margin: 2px 0 4px; }
+  .result a.title:hover { text-decoration: underline; }
+  .result .snippet { font-size: 14.5px; color: var(--text); }
+  .result .snippet .muted { font-size: 13px; }
+  .result .chips { margin-top: 4px; }
+  .section-label { font-size: 13px; color: var(--muted); margin: 4px 0 14px; }
+  .error { color: var(--bad); }
+  .cursor::after { content: "▍"; animation: blink 1s steps(2) infinite; color: var(--muted); }
+  @keyframes blink { 50% { opacity: 0; } }
+</style>
+</head>
+<body>
+<nav class="ask-top"><a href="./">Chat</a><a href="admin">Admin</a><a href="api/docs">API</a></nav>
+
+<section class="landing" id="landing">
+  <h1 class="wordmark">Ask <span>Arlo</span></h1>
+  <p class="tagline">ArangoDB and the Arango Contextual Data Platform: answers from the docs, release notes and roadmap, with sources.</p>
+  <form class="searchbar" id="form-landing">
+    <input id="q-landing" type="search" autocomplete="off" placeholder="Ask a question, e.g. what changed between 3.11 and 3.12?" autofocus>
+    <select class="version" title="Version"><option value="">Latest stable</option></select>
+    <button type="submit">Ask</button>
+  </form>
+  <div class="examples">
+    <button>What is the current stable release of ArangoDB?</button>
+    <button>What changed between 3.11 and 3.12?</button>
+    <button>How many capabilities does Arango CDP have?</button>
+    <button>Does FULLTEXT() still work in 3.12? What should I use instead?</button>
+    <button>How does AutoGraph build a knowledge graph?</button>
+  </div>
+</section>
+
+<section id="results-view" hidden>
+  <div class="results-head">
+    <div class="wordmark" id="home" title="New question">Ask <span>Arlo</span></div>
+    <form class="searchbar" id="form-results">
+      <input id="q-results" type="search" autocomplete="off">
+      <select class="version" title="Version"><option value="">Latest stable</option></select>
+      <button type="submit">Ask</button>
+    </form>
+  </div>
+  <div class="results">
+    <div class="overview">
+      <h2>Arlo's answer <span id="answer-state" class="muted"></span></h2>
+      <div class="answer" id="answer"></div>
+      <div class="chips" id="answer-chips"></div>
+      <div id="facts"></div>
+    </div>
+    <div class="section-label" id="sources-label"></div>
+    <div id="sources"></div>
+  </div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
+const md = t => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(t || "")) : `<p>${esc(t)}</p>`;
+let busy = false;
+
+fetch("api/versions").then(r => r.ok ? r.json() : null).then(v => {
+  if (!v) return;
+  document.querySelectorAll("select.version").forEach(sel => {
+    for (const ver of v.versions) {
+      const o = document.createElement("option");
+      o.value = ver; o.textContent = ver + (ver === v.latest ? " (latest)" : "");
+      sel.appendChild(o);
+    }
+  });
+}).catch(() => {});
+
+function crumb(url) {
+  try {
+    const u = new URL(url, location.href);
+    const parts = u.pathname.split("/").filter(Boolean).slice(0, 4);
+    return esc(u.host) + (parts.length ? " › " + parts.map(esc).join(" › ") : "");
+  } catch { return esc(url); }
+}
+
+function renderContext(data) {
+  const chips = [];
+  const v = data.version || {};
+  if (v.used && v.used.length) chips.push(`<span class="chip">${v.default ? "Latest stable: " : "Version: "}${esc(v.used.join(", "))}</span>`);
+  if (v.missing && v.missing.length) chips.push(`<span class="chip warn">No full docs loaded for ${esc(v.missing.join(", "))}</span>`);
+  $("answer-chips").innerHTML = chips.join("");
+  const facts = data.timeline || [];
+  $("facts").innerHTML = facts.length
+    ? `<details><summary>Release history and feature timeline used (${facts.length})</summary><ul>${
+        facts.map(f => `<li>${md(f).replace(/^<p>|<\/p>\s*$/g, "")}</li>`).join("")}</ul></details>` : "";
+}
+
+function renderSources(sources) {
+  $("sources-label").textContent = sources.length ? `Sources (${sources.length})` : "";
+  $("sources").innerHTML = sources.map(s => {
+    const chips = [];
+    if (s.version) chips.push(`<span class="chip">${esc(s.version)}</span>`);
+    if (s.lifecycle && s.lifecycle !== "released") chips.push(`<span class="chip warn">${esc(s.lifecycle)}</span>`);
+    if (s.internal) chips.push(`<span class="chip warn">internal</span>`);
+    const updated = s.last_modified ? ` <span class="muted">· updated ${esc(s.last_modified.slice(0, 10))}</span>` : "";
+    return `<div class="result">
+      <div class="crumb">${crumb(s.url || "")}</div>
+      <a class="title" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a>
+      <div class="snippet">${esc(s.snippet || "")}${updated}</div>
+      ${chips.length ? `<div class="chips">${chips.join("")}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function showResults(question, version) {
+  $("landing").hidden = true;
+  $("results-view").hidden = false;
+  $("q-results").value = question;
+  document.querySelectorAll("select.version").forEach(s => s.value = version || "");
+  $("answer").innerHTML = `<span class="muted cursor">Searching the knowledge graph</span>`;
+  $("answer-state").textContent = "";
+  $("answer-chips").innerHTML = ""; $("facts").innerHTML = "";
+  $("sources-label").textContent = ""; $("sources").innerHTML = "";
+}
+
+async function ask(question, version, push = true) {
+  question = (question || "").trim();
+  if (!question || busy) return;
+  busy = true;
+  document.querySelectorAll(".searchbar button").forEach(b => b.disabled = true);
+  if (push) {
+    const params = new URLSearchParams({ q: question });
+    if (version) params.set("version", version);
+    history.pushState({ question, version }, "", "?" + params.toString());
+  }
+  document.title = question + " – Ask Arlo";
+  showResults(question, version);
+  let text = "";
+  const started = performance.now();
+  try {
+    const res = await fetch("api/ask/stream", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, version: version || null }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) >= 0) {
+        const line = buffer.slice(0, idx).trim(); buffer = buffer.slice(idx + 2);
+        if (!line.startsWith("data:")) continue;
+        const ev = JSON.parse(line.slice(5));
+        if (ev.type === "context") renderContext(ev);
+        else if (ev.type === "progress" && !text) $("answer").innerHTML = `<span class="muted cursor">${esc(ev.text)}</span>`;
+        else if (ev.type === "delta") { text += ev.text; $("answer").innerHTML = md(text); $("answer").classList.add("cursor"); }
+        else if (ev.type === "final") {
+          $("answer").classList.remove("cursor");
+          $("answer").innerHTML = md(ev.answer);
+          renderContext(ev);
+          renderSources(ev.sources || []);
+          $("answer-state").textContent = `· ${((performance.now() - started) / 1000).toFixed(1)} s`;
+        }
+        else if (ev.type === "error") throw new Error(ev.text);
+      }
+    }
+  } catch (err) {
+    $("answer").classList.remove("cursor");
+    $("answer").innerHTML = (text ? md(text) : "") + `<p class="error">Error: ${esc(err.message)}</p>`;
+  } finally {
+    busy = false;
+    document.querySelectorAll(".searchbar button").forEach(b => b.disabled = false);
+  }
+}
+
+$("form-landing").onsubmit = e => { e.preventDefault(); ask($("q-landing").value, e.target.querySelector("select").value); };
+$("form-results").onsubmit = e => { e.preventDefault(); ask($("q-results").value, e.target.querySelector("select").value); };
+document.querySelectorAll(".examples button").forEach(b => b.onclick = () => ask(b.textContent, ""));
+$("home").onclick = () => { history.pushState({}, "", location.pathname); $("results-view").hidden = true; $("landing").hidden = false; $("q-landing").value = ""; $("q-landing").focus(); document.title = "Ask Arlo"; };
+
+function fromUrl() {
+  const p = new URLSearchParams(location.search);
+  if (p.get("q")) ask(p.get("q"), p.get("version") || "", false);
+  else { $("results-view").hidden = true; $("landing").hidden = false; }
+}
+window.addEventListener("popstate", fromUrl);
+fromUrl();
+</script>
+</body>
+</html>

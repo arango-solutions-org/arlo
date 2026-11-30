@@ -15,6 +15,7 @@ x-arlo: &arlo
   environment:
     ARLO_DATA_DIR: /data
     ARLO_API_URL: http://api:8080
+    ARLO_SYNC_SCHEDULE: ""     # the `sync` service below runs syncs here
   volumes:
     - ./data:/data
     - ./config:/app/config

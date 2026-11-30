@@ -571,3 +571,35 @@ def test_release_name_maps_lines_to_first_release():
     assert release_name("3.12.4") == "3.12.4"
     assert release_name("3.12.10-1") == "3.12.10-1"
     assert release_name("4.x") == "4.x"
+
+
+def test_cron_saturday_midnight_utc():
+    from datetime import UTC, datetime
+
+    from arlo.scheduler import next_run, parse_cron, previous_run
+
+    cron = parse_cron("0 0 * * 6")
+    friday = datetime(2026, 12, 4, 15, 30, tzinfo=UTC)
+    assert next_run(cron, friday) == datetime(2026, 12, 5, 0, 0, tzinfo=UTC)  # Saturday
+    assert next_run(cron, datetime(2026, 12, 5, 0, 0, tzinfo=UTC)) == datetime(2026, 12, 12, 0, 0, tzinfo=UTC)
+    assert previous_run(cron, friday) == datetime(2026, 11, 28, 0, 0, tzinfo=UTC)
+    assert parse_cron("*/15 2-3 * * 0,7")[4] == {0}
+
+
+def test_cron_rejects_bad_expressions():
+    import pytest
+
+    from arlo.scheduler import parse_cron
+
+    for bad in ("0 0 * *", "61 0 * * *", "0 0 * * 8"):
+        with pytest.raises(ValueError):
+            parse_cron(bad)
+
+
+def test_snippet_drops_header_and_markdown():
+    from arlo.query import snippet
+
+    text = ("# Vector indexes\n\nProduct: ArangoDB | Version: 3.12 | Last updated: 2026-11-19\n## Usage\n"
+            "- The **vector index** finds [similar](https://x) documents with `APPROX_NEAR_COSINE()`.")
+    assert snippet(text) == "Usage The vector index finds similar documents with APPROX_NEAR_COSINE() ."
+    assert snippet("word " * 200).endswith(" …")

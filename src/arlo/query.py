@@ -33,6 +33,41 @@ AMP_RE = re.compile(r"(?:\bAMP\b)|(?i:\barango\s+managed\s+platform\b|\bmanaged\
 URL_RE = re.compile(r"https?://[^\s\)\]\"'<>]+")
 FILE_RE = re.compile(r"[a-z0-9-]+-[0-9a-f]{10}\.md")
 DOC_LINK_RE = re.compile(r"/doc/([0-9a-f]{40})")
+HEADER_LINE_RE = re.compile(r"^(#\s|Product: |Source: |URL: |Last updated: |\S+ \| )")
+
+
+STOP_WORDS = {"the", "a", "an", "of", "in", "on", "for", "to", "and", "or", "is", "are", "was", "what", "which", "how",
+              "does", "do", "with", "between", "that", "this", "it", "can", "i", "you", "arango", "arangodb"}
+
+
+def snippet(content: str, size: int = 280, question: str = "") -> str:
+    """
+    A cited chunk as a search-result snippet: without Arlo's page header and Markdown marks,
+    the passage with the most words of the question (chunks start anywhere, even mid-word).
+    """
+    lines = [re.sub(r"^[#>\-\s]+", "", l.strip()) for l in (content or "").splitlines()
+             if l.strip() and not HEADER_LINE_RE.match(l.strip())]
+    text = re.sub(r"[`*|]+|\s_|_\s", " ", " ".join(lines))
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= size:
+        return text
+    words = text.split(" ")
+    terms = {w for w in re.findall(r"[a-z0-9_]+", question.lower()) if w not in STOP_WORDS and len(w) > 2}
+    best, best_score = 1, -1  # never the first word: it may be cut off
+    if terms:
+        starts = [i for i in range(1, len(words)) if words[i - 1].endswith((".", ":", ";")) or i == 1]
+        for i in starts or [1]:
+            window = " ".join(words[i : i + 45]).lower()
+            score = sum(1 for t in terms if t in window)  # distinct words; on a tie the later start is closer
+            if score >= best_score and score > 0:
+                best, best_score = i, score
+    out = ""
+    for w in words[best:]:
+        if len(out) + len(w) + 1 > size:
+            break
+        out += (" " if out else "") + w
+    return ("… " if best > 1 else "") + out + (" …" if len(out) < len(" ".join(words[best:])) else "")
 
 BASE_INSTRUCTIONS = """You are Arlo, answering Arango employees' questions about ArangoDB and the Arango Contextual Data Platform (CDP).
 - {version_rule}
@@ -274,7 +309,7 @@ class QueryService:
         return {
             "question": question,
             "answer": answer,
-            "sources": self.sources_for(answer, metadata),
+            "sources": self.sources_for(answer, metadata, question),
             "version": choice.__dict__,
             "timeline": facts,
             "mode": route.mode,
@@ -284,19 +319,24 @@ class QueryService:
         }
 
     # ------------------------------------------------------------------ sources
-    def sources_for(self, answer: str, metadata) -> list[dict]:
+    def sources_for(self, answer: str, metadata, question: str = "") -> list[dict]:
         """Arlo documents behind an answer: the retriever's citations, in citation order, then URLs in the text."""
         urls: list[str] = []
         files: list[str] = []
+        snippets: dict[str, str] = {}  # url or file name -> the cited passage (search-result style pages)
         mapping = (metadata or {}).get("citation_mapping") if isinstance(metadata, dict) else None
         if isinstance(mapping, dict):
             for _key, cited in sorted(mapping.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999):
                 if isinstance(cited, dict):
+                    content = cited.get("content") or ""
                     if cited.get("citable_url"):
                         urls.append(cited["citable_url"])
+                        snippets.setdefault(cited["citable_url"], snippet(content, question=question))
                     # No URL (internal documents): the chunk's text starts with our header, find the file by title.
-                    elif cited.get("content"):
-                        files.extend(FILE_RE.findall(cited["content"][:400]))
+                    elif content:
+                        for name in FILE_RE.findall(content[:400]):
+                            files.append(name)
+                            snippets.setdefault(name, snippet(content, question=question))
         urls.extend(u.rstrip(".,;:") for u in URL_RE.findall(answer or ""))
         urls = list(dict.fromkeys(urls))
         files = list(dict.fromkeys(files))
@@ -307,10 +347,14 @@ class QueryService:
             """FOR d IN arlo_documents
                  FILTER d.url IN @urls OR d.file_name IN @files OR d._key IN @keys
                  RETURN KEEP(d, "doc_id", "title", "url", "version", "product", "lifecycle",
-                             "last_modified", "category", "internal", "extra")""",
+                             "last_modified", "category", "internal", "extra", "file_name")""",
             bind_vars={"urls": urls, "files": files, "keys": keys},
         )
         found = {r["url"] or r["doc_id"]: r for r in rows}
+        for r in found.values():
+            text = snippets.get(r["url"] or "") or snippets.get(r.get("file_name") or "")
+            if text:
+                r["snippet"] = text
         ordered = [found[u] for u in urls if u in found]
         for r in found.values():  # Arlo document links for internal documents
             if not r["url"]:

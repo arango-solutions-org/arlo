@@ -116,6 +116,10 @@ class Settings:
     # ephemeral container restores it first and saves it after collecting (state.py).
     corpus_in_db: bool = True
 
+    # Weekly sync inside `arlo serve` (scheduler.py), cron syntax in UTC; "" = off.
+    # The image sets "0 0 * * 6" (Saturday 00:00) for the platform's Container Manager.
+    sync_schedule: str = ""
+
     # Where `arlo backup` writes (a folder per backup)
     backup_dir: Path = REPO_ROOT / "backups"
 
@@ -192,6 +196,7 @@ def get_settings() -> Settings:
         backup_dir=_path("ARLO_BACKUP_DIR", REPO_ROOT / "backups"),
         query_mode=env("ARLO_QUERY_MODE", "local") or "local",
         corpus_in_db=_bool("ARLO_CORPUS_IN_DB", True),
+        sync_schedule=env("ARLO_SYNC_SCHEDULE", ""),
     )
     if not settings.verify_tls:
         try:

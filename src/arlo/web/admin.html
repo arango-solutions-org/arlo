@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Arlo Admin</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="static/style.css">
 </head>
 <body>
 <header class="top">
   <h1>Arlo <span>Admin</span></h1>
-  <nav><a href="/">Ask</a><a href="/api/docs">API</a></nav>
+  <nav><a href="ask">Ask Arlo</a><a href="./">Chat</a><a href="api/docs">API</a></nav>
 </header>
 <main>
   <section class="panel">
@@ -26,6 +26,7 @@
       <div><label><input type="checkbox" id="sync-full"> Full re-scan</label><label><input type="checkbox" id="sync-load" checked> Load into CDP</label></div>
       <button class="primary" id="sync-btn">Sync now</button>
       <span id="sync-status" class="small muted"></span>
+      <span id="sync-schedule" class="small muted"></span>
     </div>
     <pre class="log" id="sync-log" hidden></pre>
   </section>
@@ -84,7 +85,7 @@ const post = (path, data) => api(path, { method: "POST", headers: { "Content-Typ
 
 async function loadStatus() {
   try {
-    const s = await api("/api/admin/status");
+    const s = await api("api/admin/status");
     const loadedTotal = s.loaded.filter(r => r.status === "loaded").reduce((a, r) => a + r.n, 0);
     $("stats").innerHTML = [
       ["Collected documents", s.corpus.documents.toLocaleString()],
@@ -105,7 +106,7 @@ async function loadStatus() {
 }
 
 async function loadSources() {
-  const sources = await api("/api/admin/sources");
+  const sources = await api("api/admin/sources");
   $("sync-source").innerHTML = `<option value="">All enabled sources</option>` +
     sources.filter(s => s.enabled).map(s => `<option>${esc(s.name)}</option>`).join("");
   $("sources").innerHTML = sources.map(s => `<tr>
@@ -113,23 +114,23 @@ async function loadSources() {
     <td><b>${esc(s.name)}</b>${s.internal ? ' <span class="chip warn">internal</span>' : ""}<div class="small muted">${esc(s.description)}</div></td>
     <td>${esc(s.type)}</td><td>${esc(s.owner)}</td><td>${esc(s.schedule)}</td><td>${s.documents}</td><td class="small">${when(s.last_sync)}</td></tr>`).join("");
   document.querySelectorAll("[data-src]").forEach(cb => cb.onchange = async () => {
-    try { await post(`/api/admin/sources/${encodeURIComponent(cb.dataset.src)}/enabled`, { enabled: cb.checked }); loadSources(); }
+    try { await post(`api/admin/sources/${encodeURIComponent(cb.dataset.src)}/enabled`, { enabled: cb.checked }); loadSources(); }
     catch (e) { alert(e.message); cb.checked = !cb.checked; }
   });
 }
 
 async function loadCategories() {
-  const cats = await api("/api/admin/categories");
+  const cats = await api("api/admin/categories");
   document.querySelectorAll("select.cat").forEach(sel => {
     sel.innerHTML = cats.map(c => `<option value="${esc(c.name)}" ${c.name === "internal" ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   });
-  const uploads = await api("/api/admin/uploads");
+  const uploads = await api("api/admin/uploads");
   $("add-file-replaces").innerHTML = `<option value="">(new document)</option>` +
     uploads.map(u => `<option value="${esc(u.doc_id)}">${esc(u.title)}</option>`).join("");
 }
 
 async function loadReview() {
-  const items = await api("/api/admin/review");
+  const items = await api("api/admin/review");
   $("review-count").textContent = items.length;
   if (!items.length) { $("review").innerHTML = `<span class="muted small">Nothing waiting.</span>`; return; }
   $("review").innerHTML = items.map(it => {
@@ -149,18 +150,18 @@ async function loadReview() {
   }).join("");
   document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
     b.disabled = true;
-    try { const r = await post(`/api/admin/review/${b.dataset.approve}/approve`);
+    try { const r = await post(`api/admin/review/${b.dataset.approve}/approve`);
       $("add-msg").innerHTML = `<span class="chip ok">Approved: it is loaded on the next sync of <b>${esc(r.source)}</b>.</span>`;
       loadReview(); } catch (e) { alert(e.message); b.disabled = false; }
   });
   document.querySelectorAll("[data-reject]").forEach(b => b.onclick = async () => {
-    try { await post(`/api/admin/review/${b.dataset.reject}/reject`, { reason: document.querySelector(`[data-reason="${b.dataset.reject}"]`).value });
+    try { await post(`api/admin/review/${b.dataset.reject}/reject`, { reason: document.querySelector(`[data-reason="${b.dataset.reject}"]`).value });
       loadReview(); } catch (e) { alert(e.message); }
   });
 }
 
 async function loadRuns() {
-  const runs = await api("/api/admin/runs");
+  const runs = await api("api/admin/runs");
   $("runs").innerHTML = runs.map(r => {
     const c = (r.collect || []).reduce((a, x) => [a[0] + x.added.length, a[1] + x.changed.length, a[2] + x.removed.length], [0, 0, 0]);
     const load = r.load && r.load.results ? Object.entries(r.load.results).map(([k, v]) => `${k}: +${v.added} ~${v.replaced} -${v.removed}`).join("; ") : (r.load ? "nothing to load" : "–");
@@ -169,7 +170,7 @@ async function loadRuns() {
       <td><span class="chip ${cls}">${esc(r.status)}</span>${r.error ? `<div class="small muted">${esc(r.error)}</div>` : ""}</td>
       <td class="small">+${c[0]} ~${c[1]} -${c[2]}</td><td class="small">${esc(load)}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="muted small">No syncs yet.</td></tr>`;
-  const changes = await api("/api/admin/changes");
+  const changes = await api("api/admin/changes");
   $("changes").innerHTML = changes.map(c => `<tr><td class="small">${when(c.at)}</td><td>${esc(c.change)}</td><td class="small">${esc(c.stage)}</td>
     <td>${c.url ? `<a href="${esc(c.url)}" target="_blank">${esc(c.title || c.doc_id)}</a>` : esc(c.title || c.doc_id)}</td><td class="small">${esc(c.category)}</td></tr>`).join("")
     || `<tr><td colspan="5" class="muted small">No changes yet.</td></tr>`;
@@ -183,20 +184,24 @@ function showSync(s) {
   $("sync-btn").disabled = s.running;
   $("sync-status").innerHTML = s.running ? `<span class="chip">running since ${when(s.started_at)}</span>`
     : s.error ? `<span class="chip bad">${esc(s.error)}</span>` : s.status ? `<span class="chip ok">${esc(s.status)}</span>` : "";
+  const sch = s.schedule;
+  $("sync-schedule").innerHTML = sch ? `Scheduled: <code>${esc(sch.schedule)}</code>, next ${when(sch.next_run)}`
+    + (sch.running ? ` <span class="chip">scheduled sync running</span>` : "")
+    + (sch.last && sch.last.finished_at ? ` · last ${when(sch.last.started_at)} (exit ${sch.last.exit_code})` : "") : "";
   if (s.running && !polling) polling = setInterval(async () => {
-    const st = await api("/api/admin/sync"); showSync(st);
+    const st = await api("api/admin/sync"); showSync(st);
     if (!st.running) { clearInterval(polling); polling = null; loadStatus(); loadRuns(); loadSources(); }
   }, 2000);
 }
 $("sync-btn").onclick = async () => {
-  try { showSync(await post("/api/admin/sync", { source: $("sync-source").value || null, full: $("sync-full").checked, load: $("sync-load").checked })); }
+  try { showSync(await post("api/admin/sync", { source: $("sync-source").value || null, full: $("sync-full").checked, load: $("sync-load").checked })); }
   catch (e) { alert(e.message); }
 };
 
 $("add-url-btn").onclick = async () => {
   const url = $("add-url").value.trim(); if (!url) return;
   $("add-msg").textContent = "Fetching…";
-  try { await post("/api/admin/review/url", { url, category: $("add-url-cat").value, version: $("add-url-ver").value });
+  try { await post("api/admin/review/url", { url, category: $("add-url-cat").value, version: $("add-url-ver").value });
     $("add-url").value = ""; $("add-msg").innerHTML = `<span class="chip ok">Added to the review queue.</span>`; loadReview(); }
   catch (e) { $("add-msg").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
 };
@@ -205,7 +210,7 @@ $("add-file-btn").onclick = async () => {
   const form = new FormData();
   form.append("file", file); form.append("category", $("add-file-cat").value); form.append("replaces", $("add-file-replaces").value);
   $("add-msg").textContent = "Uploading…";
-  try { await api("/api/admin/review/upload", { method: "POST", body: form });
+  try { await api("api/admin/review/upload", { method: "POST", body: form });
     $("add-file").value = ""; $("add-msg").innerHTML = `<span class="chip ok">Added to the review queue.</span>`; loadReview(); }
   catch (e) { $("add-msg").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
 };

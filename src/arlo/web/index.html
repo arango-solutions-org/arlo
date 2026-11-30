@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Arlo</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="static/style.css">
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 </head>
 <body>
 <header class="top">
   <h1>Arlo <span>ArangoDB &amp; CDP answers, from GraphRAG on CDP</span></h1>
-  <nav><a href="/admin">Admin</a><a href="/api/docs">API</a></nav>
+  <nav><a href="ask">Ask Arlo</a><a href="admin">Admin</a><a href="api/docs">API</a></nav>
 </header>
 
 <main id="chat">
@@ -52,7 +52,7 @@ function md(text) {
 }
 function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
 
-fetch("/api/versions").then(r => r.ok ? r.json() : null).then(v => {
+fetch("api/versions").then(r => r.ok ? r.json() : null).then(v => {
   if (!v) return;
   const sel = document.getElementById("version");
   for (const ver of v.versions) {
@@ -112,7 +112,7 @@ async function ask() {
   send.disabled = true;
   let text = "";
   try {
-    const res = await fetch("/api/ask/stream", {
+    const res = await fetch("api/ask/stream", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question, version: document.getElementById("version").value || null,
                              mode: document.getElementById("mode").value }),

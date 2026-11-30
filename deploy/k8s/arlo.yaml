@@ -15,6 +15,7 @@ data:
   ARLO_PROJECT: arlokb
   ARLO_DATA_DIR: /data
   ARLO_API_URL: http://arlo-api:8080
+  ARLO_SYNC_SCHEDULE: ""     # the CronJob in arlo-sync.yaml runs syncs here
   # Inside the platform's cluster, point at the deployment's internal service, e.g.:
   # ARANGO_URL: https://deployment-ea.arango.svc:8529
 ---

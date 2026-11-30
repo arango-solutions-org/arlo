@@ -2,6 +2,7 @@
 The query service API, the test UI and the admin page.
 
     GET  /                       query page (chat)
+    GET  /ask                    Ask Arlo: one question, an answer and its sources (search-results style)
     GET  /admin                  admin page
     POST /api/ask                {question, version?, mode?} -> answer, sources, version, timeline
     POST /api/ask/stream         same, as server-sent events (context, delta..., final)
@@ -13,7 +14,14 @@ The query service API, the test UI and the admin page.
     /api/admin/...               status, sources, sync, runs, changes, review queue
 
 v1: no login. Network access (laptop, VPN) is the access control; admin
-authorization comes with single sign-on (see README).
+authorization comes with single sign-on (see README). On the platform's Container
+Manager, the platform authenticates every caller before a request reaches Arlo.
+
+Pages and their scripts use relative paths: on the platform the service is served
+under a path prefix (/_service/uds/_db/arlo/arlo/), forwarded to Arlo's root.
+
+With ARLO_SYNC_SCHEDULE set (the image: Saturday 00:00 UTC) the service also runs
+the weekly sync (scheduler.py).
 """
 from __future__ import annotations
 
@@ -43,6 +51,19 @@ app = FastAPI(title="Arlo", version="1.0.0", docs_url="/api/docs", openapi_url="
 app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 
+@app.on_event("startup")
+def _start_scheduler() -> None:
+    from .scheduler import start_scheduler
+
+    def log(message: str) -> None:
+        print(message, flush=True)
+
+    def refreshed() -> None:
+        get_service().clear_cache()  # new categories and versions are visible right away
+
+    start_scheduler(get_settings().sync_schedule, log, on_finish=refreshed)
+
+
 class Question(BaseModel):
     question: str
     version: str | None = None
@@ -68,6 +89,11 @@ def page_query():
     return FileResponse(WEB / "index.html")
 
 
+@app.get("/ask", include_in_schema=False)
+def page_ask():
+    return FileResponse(WEB / "ask.html")
+
+
 @app.get("/admin", include_in_schema=False)
 def page_admin():
     return FileResponse(WEB / "admin.html")
@@ -85,10 +111,10 @@ def page_document(key: str):
     text = json.dumps(doc.get("text", "")).replace("</", "<\\/")
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="../static/style.css">
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script></head>
-<body><header class="top"><h1>Arlo <span>document</span></h1><nav><a href="/">Ask</a></nav></header>
+<body><header class="top"><h1>Arlo <span>document</span></h1><nav><a href="../ask">Ask</a></nav></header>
 <main><div class="panel" id="doc"></div></main>
 <script>const t = {text}; const el = document.getElementById("doc");
 if (window.marked && window.DOMPurify) el.innerHTML = DOMPurify.sanitize(marked.parse(t));
@@ -245,7 +271,15 @@ def _sync_state() -> dict:
         "log": _sync["log"][-300:],
         "status": (_sync["run"] or {}).get("status"),
         "error": _sync["error"],
+        "schedule": _schedule_state(),
     }
+
+
+def _schedule_state() -> dict | None:
+    from .scheduler import current
+
+    scheduler = current()
+    return scheduler.status() if scheduler else None
 
 
 class SyncRequest(BaseModel):
