@@ -5,17 +5,24 @@ replaced it. Stored as a graph in the Arlo database on CDP:
 
     arlo_features --arlo_feature_events {event: introduced|deprecated|removed|changed}--> arlo_versions
     arlo_features --arlo_feature_links {type: replaced_by}--> arlo_features
+    arlo_feature_groups --arlo_feature_group_members--> arlo_features      (groups.py)
 
-Two inputs:
+Features and versions carry a product: "arangodb" or "cdp" (the data platform).
+
+Inputs:
   reference data   the docs repository's data files: every startup option and
                    metric with `introducedIn` / `deprecatedIn`, per version; an
                    option missing from the next version's reference is recorded
                    as removed there
   release notes    an LLM reads each release-notes page (What's new, Incompatible
-                   changes, API changes, Deprecated and removed features) and
-                   lists the named things it adds, deprecates, removes or changes
+                   changes, API changes, Deprecated and removed features; for CDP
+                   its release notes and API changes, one version section at a
+                   time) and lists the named things it adds, deprecates, removes or changes
+  release dates    releases.py: CHANGELOG headers (ArangoDB), release-notes headings (CDP)
+  capabilities     groups.py: an LLM puts every feature without a group into one
 
-Release-notes pages are only re-read when their content hash changes.
+Release-notes pages are only re-read when their text changes (title and body:
+not the date, the header facts or tooling noise, see documents.change_key).
 """
 from __future__ import annotations
 
@@ -25,7 +32,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .corpus import Corpus
-from .documents import now_iso
+from .documents import change_key, now_iso, version_key
+from .releases import release_name, version_document
 from .registry import load_registry
 from .settings import Settings, get_settings
 from .store import get_db, key_for
@@ -45,6 +53,9 @@ KIND_LABELS = {
 }
 
 RELEASE_NOTES_RE = re.compile(r"^git:(?P<repo>[^:]+):site/content/arangodb/(?P<folder>[^/]+)/release-notes/(?P<rest>.+)$")
+# The data platform's release notes: one page per topic, one "## v4.3.0 (November 2026)" section per release.
+CDP_RELEASE_NOTES_RE = re.compile(r"^git:[^:]+:site/content/contextual-data-platform/release-notes/(?!service-versions)[^/]+\.md$")
+CDP_SECTION_RE = re.compile(r"^##\s+v?(\d[^(\n]*?)\s*(?:\([^)]*\))?\s*$", re.M)
 
 PROMPT = """You extract a version timeline from ArangoDB release notes.
 
@@ -67,6 +78,29 @@ keep names exactly as in the text (functions with parentheses). If nothing quali
 
 PAGE TITLE: {title}
 PAGE:
+{text}"""
+
+CDP_PROMPT = """You extract a version timeline from the release notes of the Arango Contextual Data Platform (CDP).
+
+The text below is the section of the release notes for CDP {page_version}. List every concrete, named thing it says was
+introduced (added), deprecated, removed, or changed in a way that alters existing usage. Examples: a platform service
+(AutoGraph, AutoRAG, Importer, Retriever, AQLizer ...), a capability of the platform (role-based access control,
+deep search, incremental graph updates ...), an HTTP API endpoint, a web interface feature, a deployment option.
+
+Return JSON: {{"events": [{{
+  "name": "exact name as written, e.g. AutoRAG, Role-based access control (RBAC), POST /v1/graphrag-query",
+  "kind": one of {kinds},
+  "event": one of ["introduced", "deprecated", "removed", "changed"],
+  "version": "{page_version}",
+  "replaced_by": "what to use instead, if the text says so, else \\"\\"",
+  "note": "one short sentence with the essential detail"
+}}]}}
+
+Rules: only things the text states; no generic improvements ("better performance", "bug fixes"); one entry per thing
+and event; keep names exactly as in the text. If nothing qualifies, return {{"events": []}}.
+
+PAGE TITLE: {title}
+SECTION:
 {text}"""
 
 
@@ -102,7 +136,8 @@ class TimelineWriter:
         from .loader import _retry
 
         # vertices before edges
-        order = ["arlo_features", "arlo_versions", "arlo_feature_events", "arlo_feature_links"]
+        order = ["arlo_features", "arlo_versions", "arlo_feature_groups", "arlo_feature_events", "arlo_feature_links",
+                 "arlo_feature_group_members"]
         for name in sorted(self._pending, key=lambda n: order.index(n) if n in order else 99):
             mode, docs = self._pending[name]
             batch = list(docs.values())
@@ -110,29 +145,32 @@ class TimelineWriter:
                 _retry(self.db.collection(name).insert_many, batch[i : i + self.BATCH], overwrite_mode=mode, log=lambda _m: None)
         self._pending.clear()
 
-    def feature(self, name: str, kind: str) -> str:
+    def feature(self, name: str, kind: str, product: str = "arangodb") -> str:
         name = name.strip().strip("`")
         kind = kind if kind in KINDS else "other"
-        key = key_for(f"{kind}:{name.lower()}")
+        # ArangoDB keys stay as they were; CDP features get their own (an "AQLizer" of each product).
+        key = key_for(f"{kind}:{name.lower()}" if product == "arangodb" else f"{product}:{kind}:{name.lower()}")
         if "f" + key not in self._seen:
             self._seen.add("f" + key)
-            self._queue(self.features, {"_key": key, "name": name, "name_lower": _normalise(name), "kind": kind}, "ignore")
+            self._queue(self.features, {"_key": key, "name": name, "name_lower": _normalise(name), "kind": kind,
+                                        "product": product}, "ignore")
         return f"arlo_features/{key}"
 
-    def version(self, version: str) -> str:
-        version = str(version).strip().lstrip("vV")
-        key = re.sub(r"[^0-9A-Za-z.]", "", version) or "unknown"
-        minor = ".".join(version.split(".")[:2])
-        if "v" + key not in self._seen:
-            self._seen.add("v" + key)
-            self._queue(self.versions, {"_key": key, "name": version, "minor": minor}, "ignore")
-        return f"arlo_versions/{key}"
+    def version(self, version: str, product: str = "arangodb") -> str:
+        # Keeps "-": 3.12.10-1 is a hotfix of 3.12.10. CDP versions are keyed cdp-4.3.0.
+        # Facts go to a release ("3.12" -> 3.12.0); a line node stands for all its releases.
+        doc = version_document(release_name(str(version)), product)
+        if "v" + doc["_key"] not in self._seen:
+            self._seen.add("v" + doc["_key"])
+            self._queue(self.versions, doc, "ignore")
+        return f"arlo_versions/{doc['_key']}"
 
-    def event(self, name, kind, event, version, origin, source_doc="", source_url="", note="", replaced_by="") -> None:
+    def event(self, name, kind, event, version, origin, source_doc="", source_url="", note="", replaced_by="",
+              product: str = "arangodb") -> None:
         if event not in EVENTS or not name or not version:
             return
-        feature_id = self.feature(name, kind)
-        version_id = self.version(version)
+        feature_id = self.feature(name, kind, product)
+        version_id = self.version(version, product)
         key = key_for(f"{feature_id}|{event}|{version_id}|{origin}|{source_doc}")
         self._queue(
             self.events,
@@ -151,7 +189,7 @@ class TimelineWriter:
             "replace",
         )
         if replaced_by:
-            other = self.feature(replaced_by, kind)
+            other = self.feature(replaced_by, kind, product)
             self._queue(
                 self.links,
                 {"_key": key_for(f"{feature_id}>{other}"), "_from": feature_id, "_to": other, "type": "replaced_by",
@@ -236,8 +274,7 @@ def _as_list(value) -> list[str]:
     return [str(v) for v in value] if isinstance(value, list) else [str(value)]
 
 
-def _vkey(v: str) -> tuple:
-    return tuple(int(p) if p.isdigit() else 99 for p in v.split("."))
+_vkey = version_key
 
 
 # ---------------------------------------------------------------------------- release notes
@@ -247,6 +284,7 @@ def release_note_documents(corpus: Corpus) -> dict[str, dict]:
     copy (release_notes option); should duplicates exist anyway, the newest folder's wins.
     """
     best: dict[str, tuple[tuple, str]] = {}
+    cdp = {doc_id: meta for doc_id, meta in corpus.documents.items() if CDP_RELEASE_NOTES_RE.match(doc_id)}
     for doc_id in corpus.documents:
         match = RELEASE_NOTES_RE.match(doc_id)
         if not match:
@@ -256,7 +294,43 @@ def release_note_documents(corpus: Corpus) -> dict[str, dict]:
             continue
         if rest not in best or _vkey(folder) > best[rest][0]:
             best[rest] = (_vkey(folder), doc_id)
-    return {doc_id: corpus.documents[doc_id] for _, doc_id in best.values()}
+    return {doc_id: corpus.documents[doc_id] for _, doc_id in best.values()} | cdp
+
+
+def cdp_sections(text: str) -> list[tuple[str, str]]:
+    """[(version, section text)] of a CDP release-notes page, one per "## v4.3.0 (...)" heading."""
+    heads = list(CDP_SECTION_RE.finditer(text))
+    return [
+        (re.sub(r"\s+", "-", m.group(1).strip()), text[m.start() : heads[i + 1].start() if i + 1 < len(heads) else len(text)])
+        for i, m in enumerate(heads)
+    ]
+
+
+def move_line_events(db, log: Log) -> int:
+    """
+    Facts recorded against a release line ("removed in 3.12") belong to its first release
+    (3.12.0), as the writer records them now. Moves the ones stored before that; a no-op after.
+    """
+    rows = list(db.aql.execute(
+        """
+        FOR v IN arlo_versions FILTER v.name == v.line AND REGEX_TEST(v.name, "^[0-9]+[.][0-9]+$")
+          FOR f, e IN 1 INBOUND v arlo_feature_events RETURN {e, name: v.name, product: v.product}
+        """))
+    if not rows:
+        return 0
+    writer = TimelineWriter(db)
+    for row in rows:
+        e = row["e"]
+        version_id = writer.version(release_name(row["name"]), row["product"] or "arangodb")
+        key = key_for(f"{e['_from']}|{e['event']}|{version_id}|{e.get('origin', '')}|{e.get('source_doc', '')}")
+        moved = {k: v for k, v in e.items() if k not in ("_id", "_rev")} | {"_key": key, "_to": version_id}
+        writer._queue(writer.events, moved, "replace")
+    writer.flush()
+    old = [r["e"]["_key"] for r in rows]
+    for i in range(0, len(old), 500):
+        db.collection("arlo_feature_events").delete_many([{"_key": k} for k in old[i : i + 500]])
+    log(f"   timeline: moved {len(rows)} facts from release lines (3.12) to their first release (3.12.0)")
+    return len(rows)
 
 
 def page_version(doc_id: str) -> str:
@@ -264,7 +338,7 @@ def page_version(doc_id: str) -> str:
     return match.group(1) if match else ""
 
 
-def extract_events(client, model: str, title: str, text: str, version: str) -> list[dict]:
+def extract_events(client, model: str, title: str, text: str, version: str, prompt: str = PROMPT) -> list[dict]:
     events = []
     for part in _split(text, 24000):
         response = client.chat.completions.create(
@@ -272,7 +346,7 @@ def extract_events(client, model: str, title: str, text: str, version: str) -> l
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": "You return only JSON."},
-                {"role": "user", "content": PROMPT.format(page_version=version or "the version in the title",
+                {"role": "user", "content": prompt.format(page_version=version or "the version in the title",
                                                           kinds=json.dumps(KINDS), title=title, text=part)},
             ],
         )
@@ -301,6 +375,11 @@ def _split(text: str, size: int) -> list[str]:
     return parts
 
 
+def page_key(corpus: Corpus, doc_id: str) -> str:
+    """What decides whether a release-notes page must be read again: its title and text only."""
+    return change_key(corpus.read_text(doc_id), header=False)
+
+
 def update_timeline(
     settings: Settings | None = None,
     changed_doc_ids: list[str] | None = None,
@@ -308,9 +387,13 @@ def update_timeline(
     log: Log = print,
 ) -> dict:
     """
-    Bring the timeline up to date. Re-reads release-notes pages that are new or
-    changed (or all with full=True), and refreshes the reference data.
+    Bring the timeline up to date: reference data, release notes that are new or
+    changed (or all with full=True), release dates, and capability groups for
+    features that have none yet.
     """
+    from .groups import update_groups
+    from .releases import update_versions
+
     settings = settings or get_settings()
     db = get_db(settings)
     corpus = Corpus(settings.corpus_dir)
@@ -325,10 +408,31 @@ def update_timeline(
                 full or fresh_database or changed_doc_ids is None or any(".md" in d for d in changed_doc_ids or [])
             ):
                 summary["reference_facts"] += update_from_reference_data(db, checkout, log)
+    # Features from before products were recorded are ArangoDB's.
+    db.aql.execute("FOR f IN arlo_features FILTER f.product == null UPDATE f WITH {product: 'arangodb'} IN arlo_features")
+    move_line_events(db, log)
 
+    client = None
+    if settings.openai_api_key:
+        from openai import OpenAI
+
+        # A hung response must not stall the run: give up on one call after 5 minutes (twice retried).
+        client = OpenAI(api_key=settings.openai_api_key, timeout=300, max_retries=2)
+    _update_release_notes(db, corpus, settings, client, full, summary, log)
+    try:
+        summary["releases"] = update_versions(db, settings, log)
+    except Exception as exc:  # release dates are an extra; never fail the timeline for them
+        summary["errors"].append(f"release dates: {exc}")
+        log(f"   ! release dates: {exc}")
+    if client is not None:
+        summary["groups"] = update_groups(db, client, settings.timeline_model, log)
+    return summary
+
+
+def _update_release_notes(db, corpus: Corpus, settings: Settings, client, full: bool, summary: dict, log: Log) -> None:
     pages = release_note_documents(corpus)
     read = list(db.aql.execute("FOR d IN arlo_categories FILTER d.kind == 'timeline_page' RETURN d"))
-    done = {r["_key"]: r.get("hash") for r in read}
+    done = {r["_key"]: r for r in read}
     # Pages that are gone (deleted, or a duplicate copy no longer collected): drop their facts.
     gone = [r for r in read if r.get("doc_id") not in pages]
     if gone:
@@ -338,49 +442,60 @@ def update_timeline(
             db.collection("arlo_categories").delete(r["_key"], ignore_missing=True)
         summary["pages_dropped"] = len(gone)
         log(f"   timeline: dropped the facts of {len(gone)} release-notes pages no longer collected")
-    todo = {
-        doc_id: meta for doc_id, meta in pages.items()
-        if full or done.get("tl_" + key_for(doc_id)) != meta["hash"]
-    }
+
+    def unchanged(doc_id: str, meta: dict) -> bool:
+        record = done.get("tl_" + key_for(doc_id))
+        if not record:
+            return False
+        if record.get("page_key"):
+            return record["page_key"] == page_key(corpus, doc_id)
+        return record.get("hash") == meta["hash"]  # read before page keys were recorded
+
+    todo = {doc_id: meta for doc_id, meta in pages.items() if full or not unchanged(doc_id, meta)}
     if not todo:
         log("   timeline: release notes unchanged")
-        return summary
-    if not settings.openai_api_key:
+        return
+    if client is None:
         log("   timeline: OPENAI_API_KEY missing, skipping release notes")
         summary["errors"].append("OPENAI_API_KEY missing")
-        return summary
+        return
 
-    from openai import OpenAI
-
-    client = OpenAI(api_key=settings.openai_api_key)
     writer = TimelineWriter(db)
     log(f"   timeline: reading {len(todo)} release-notes pages with {settings.timeline_model} ...")
     for i, (doc_id, meta) in enumerate(sorted(todo.items()), 1):
-        version = page_version(doc_id)
+        product = "cdp" if CDP_RELEASE_NOTES_RE.match(doc_id) else "arangodb"
         try:
             text = corpus.read_text(doc_id)
-            events = extract_events(client, settings.timeline_model, meta.get("title", ""), text, version)
+            if product == "cdp":
+                # One call per release section, so every fact gets the right version.
+                found = []
+                for version, section in cdp_sections(text):
+                    for e in extract_events(client, settings.timeline_model, meta.get("title", ""), section, version, CDP_PROMPT):
+                        found.append(e | {"version": version})
+            else:
+                version = page_version(doc_id)
+                found = [e | {"version": e.get("version") or version}
+                         for e in extract_events(client, settings.timeline_model, meta.get("title", ""), text, version)]
         except Exception as exc:
             summary["errors"].append(f"{doc_id}: {exc}")
             log(f"   ! {meta.get('title')}: {exc}")
             continue
         writer.forget_source(doc_id)
-        for e in events:
+        for e in found:
             writer.event(
                 str(e.get("name", ""))[:200], str(e.get("kind", "other")), str(e.get("event", "")),
-                str(e.get("version") or version), "release-notes", source_doc=doc_id, source_url=meta.get("url", ""),
-                note=str(e.get("note", "")), replaced_by=str(e.get("replaced_by", ""))[:200],
+                str(e.get("version") or ""), "release-notes", source_doc=doc_id, source_url=meta.get("url", ""),
+                note=str(e.get("note", "")), replaced_by=str(e.get("replaced_by", ""))[:200], product=product,
             )
         writer.flush()  # this page's events are stored before the page is marked as read
-        summary["events"] += len(events)
+        summary["events"] += len(found)
         summary["pages_read"] += 1
         db.collection("arlo_categories").insert(
-            {"_key": "tl_" + key_for(doc_id), "kind": "timeline_page", "doc_id": doc_id, "hash": meta["hash"], "at": now_iso()},
+            {"_key": "tl_" + key_for(doc_id), "kind": "timeline_page", "doc_id": doc_id, "hash": meta["hash"],
+             "page_key": page_key(corpus, doc_id), "at": now_iso()},
             overwrite_mode="replace",
         )
-        if i % 10 == 0 or i == len(todo):
-            log(f"   . {i}/{len(todo)} pages, {summary['events']} events")
-    return summary
+        log(f"   . {i}/{len(todo)} {meta.get('title', doc_id)}: {len(found)} facts ({summary['events']} so far)")
 
 
 # ---------------------------------------------------------------------------- reading
@@ -438,7 +553,7 @@ def timeline_facts(db, question: str, limit: int = 25) -> list[str]:
                     OR LENGTH(FOR w IN @weak FILTER STARTS_WITH(f.name_lower, CONCAT(w, " ")) LIMIT 1 RETURN 1) > 0))
           LET events = (
             FOR v, e IN 1 OUTBOUND f arlo_feature_events
-              SORT v.name
+              SORT v.order, v.name
               RETURN {event: e.event, version: v.name, note: e.note, replaced_by: e.replaced_by,
                       origin: e.origin, url: e.source_url}
           )
@@ -484,7 +599,7 @@ def feature_history(db, name: str) -> list[dict]:
               LIMIT 20
               LET events = (
                 FOR v, e IN 1 OUTBOUND f arlo_feature_events
-                  SORT v.name
+                  SORT v.order, v.name
                   RETURN {event: e.event, version: v.name, note: e.note, replaced_by: e.replaced_by,
                           origin: e.origin, source_url: e.source_url}
               )

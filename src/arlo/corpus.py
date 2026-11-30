@@ -17,7 +17,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .documents import Document, now_iso
+from .documents import Document, change_key, now_iso
 
 
 @dataclass
@@ -115,6 +115,10 @@ class Corpus:
             meta["changed_at"] = old.get("changed_at", meta["collected_at"])
             self.documents[doc.doc_id] = meta
             return "unchanged"
+        if old and self.path_for(old).is_file() and self._change_key(old) == meta["change_key"]:
+            # Only the date or tooling noise moved: keep the stored version (the one
+            # that is loaded), so the loader and the timeline see no change either.
+            return "unchanged"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(doc.render(), encoding="utf-8")
         if old and old.get("file_name") != meta["file_name"]:
@@ -126,6 +130,15 @@ class Corpus:
         meta["changed_at"] = now
         self.documents[doc.doc_id] = meta
         return "changed" if old else "added"
+
+    def _change_key(self, meta: dict) -> str:
+        """The stored version's change key (computed from its file for manifests older than the key)."""
+        if not meta.get("change_key"):
+            path = self.path_for(meta)
+            if not path.is_file():
+                return ""
+            meta["change_key"] = change_key(path.read_text(encoding="utf-8"))
+        return meta["change_key"]
 
     def remove(self, doc_id: str) -> bool:
         meta = self.documents.pop(doc_id, None)

@@ -43,3 +43,35 @@
 - question: Which new index type did ArangoDB 3.5 introduce for expiring documents?
   needs_categories: [arangodbhistory]
   expect_any: [["TTL", "time-to-live"]]
+
+# Release-level questions. The current releases come from the generated versions page
+# (in cdp); what a patch release changed comes from the release notes ("Introduced in: v3.12.14")
+# and the feature timeline.
+- question: What is the current stable release of ArangoDB?
+  needs_categories: [cdp, arangodb312]
+  expect_any: [["3.12.14"]]
+
+- question: What is the current stable release of the Arango Contextual Data Platform, and what capabilities does it have?
+  needs_categories: [cdp]
+  expect_any: [["4.3"], ["RBAC", "role-based", "access control", "AQLizer"]]
+
+- question: What new capabilities appeared in ArangoDB 3.12.14?
+  needs_categories: [arangodb312]
+  expect_any: [["SIMD", "AVX", "NEON"]]
+
+- question: What changed between ArangoDB 3.10.3 and 3.12.14?
+  needs_categories: [arangodb310, arangodb312]
+  expect_any: [["3.11", "3.12"], ["vector", "index", "deprecated", "removed"]]
+
+# Exact facts from the timeline graph (facts.py): release dates, version ranges, capability counts.
+- question: What was the current version of ArangoDB in July 2024?
+  needs_categories: [arangodb312]
+  expect_any: [["3.12.1"]]
+
+- question: What changes happened between ArangoDB 3.11 and 3.12?
+  needs_categories: [arangodb311, arangodb312]
+  expect_any: [["3.12"], ["introduced", "added", "new"], ["removed", "deprecated"]]
+
+- question: How many discrete capabilities does the Arango Contextual Data Platform currently have?
+  needs_categories: [cdp]
+  expect_any: [["capabilit"], ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]]

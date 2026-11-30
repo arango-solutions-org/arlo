@@ -6,7 +6,8 @@ The `arlo` command.
     arlo load [--category C] [--dry-run] [--max-new N] [--no-smoke]
     arlo status                                      corpus, CDP and timeline status
     arlo ask "QUESTION" [--version 3.11] [--mode local] [--json]
-    arlo timeline [--full]                           (re)build the feature timeline
+    arlo timeline [--full]                           (re)build the feature timeline, release dates, capabilities
+    arlo capabilities [--product cdp] [--json]       the capability groups, their features and status
     arlo smoke                                       ask the known smoke-test questions
     arlo serve [--host H] [--port P]                 query service + UI + admin page
     arlo mcp                                         MCP server (stdio) for Claude
@@ -119,6 +120,21 @@ def cmd_timeline(args) -> int:
     from .timeline import update_timeline
 
     print(json.dumps(update_timeline(full=args.full, changed_doc_ids=None, log=_err), indent=1, default=str))
+    return 0
+
+
+def cmd_capabilities(args) -> int:
+    from .groups import capabilities
+    from .store import get_db
+
+    caps = capabilities(get_db(create=False), args.product)
+    if args.json:
+        print(json.dumps(caps, indent=1))
+        return 0
+    current = [c for c in caps if c["current"]]
+    print(f"{args.product}: {len(current)} current capabilities, {len(caps) - len(current)} no longer current")
+    for c in caps:
+        print(f"  {'  ' if c['current'] else 'x '}{c['name']:<50} {c['features']:>4} features  since {c.get('since') or '?'}")
     return 0
 
 
@@ -240,6 +256,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("timeline", help="update the feature timeline")
     p.add_argument("--full", action="store_true", help="re-read every release-notes page")
     p.set_defaults(fn=cmd_timeline)
+
+    p = sub.add_parser("capabilities", help="list the capability groups of a product")
+    p.add_argument("--product", default="arangodb", choices=["arangodb", "cdp"])
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_capabilities)
 
     sub.add_parser("smoke", help="run the smoke-test questions").set_defaults(fn=cmd_smoke)
 

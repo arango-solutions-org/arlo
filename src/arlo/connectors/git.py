@@ -4,8 +4,8 @@ Git connector: Markdown (and text-like) files from a repository.
 Pulls from source, not from the published website. Change detection uses the
 commits since the last sync (`git diff` from the stored commit to the new
 HEAD); a full scan happens on the first run, with --full, or when the stored
-commit is no longer reachable (e.g. a force push). Content hashes decide in
-the end, so a full scan never causes needless reloads.
+commit is no longer reachable (e.g. a force push). Change keys decide in
+the end (documents.change_key), so a full scan never causes needless reloads.
 
 Options:
   repo, branch                 the repository
@@ -17,6 +17,10 @@ Options:
                                docs where every version folder repeats the release notes
                                of all earlier versions (docs-hugo): keep one copy of each
                                page, tagged with the version it describes (see below)
+  versions_page: {category, cdp_release_notes}
+                               generate one page listing every product version and its
+                               current release (from versions_file and the CDP release
+                               notes), rebuilt on every sync (see versions_page())
 """
 from __future__ import annotations
 
@@ -25,19 +29,18 @@ import re
 import subprocess
 from pathlib import Path
 
-from ..documents import Document, first_heading, split_front_matter, tidy_markdown
+from ..documents import Document, first_heading, split_front_matter, tidy_markdown, version_key
 from . import hugo
 from .base import CollectResult, Connector
 
 DEFAULT_INCLUDE = ["**/*.md"]
 
 # Bump when the way files are turned into documents changes: the next sync re-reads everything.
-FORMAT_VERSION = 4
+# 5: "Release status" no longer names the patch release (the versions page does).
+FORMAT_VERSION = 5
 
 
-def _vkey(version: str) -> tuple:
-    """Sort key for "3.9" < "3.12" < "4.x"."""
-    return tuple(int(p) if p.isdigit() else 99 for p in version.split("."))
+_vkey = version_key
 
 
 def _git(args: list[str], cwd: Path | None = None, check: bool = True) -> str:
@@ -139,6 +142,15 @@ class GitConnector(Connector):
         return dates
 
     def collect(self) -> CollectResult:
+        result = self._collect_files()
+        page = self.versions_page()
+        if page:
+            result.documents.append(page)
+            if result.present_ids is not None:
+                result.present_ids.add(page.doc_id)
+        return result
+
+    def _collect_files(self) -> CollectResult:
         head = self.update_checkout()
         sections = self.sections()
         previous = self.cursor.get("commit")
@@ -162,9 +174,11 @@ class GitConnector(Connector):
 
         # Only the files the commits since the last sync touched.
         diff = _git(["diff", "--name-status", "--no-renames", previous, head], cwd=self.checkout)
-        changed_paths, deleted = [], []
+        changed_paths, deleted, data_versions = [], [], set()
         for line in diff.splitlines():
             status, _, path = line.partition("\t")
+            if self.opt("flavor") == "hugo" and hugo.data_version(path) is not None:
+                data_versions.add(hugo.data_version(path))
             if not self.section_for(path, sections):
                 continue
             note = self.release_note(path, sections)
@@ -176,8 +190,14 @@ class GitConnector(Connector):
                 deleted.append(path)  # a duplicate copy: never stored
             elif path not in changed_paths:
                 changed_paths.append(path)
+        # Pages whose tables come from data files (startup options, error codes, metrics ...)
+        # change when the data does, though the page file itself did not.
+        data_pages = self._data_driven_pages(data_versions, sections, skip=set(changed_paths) | set(deleted))
+        changed_paths += data_pages
         result.removed_ids = {self.doc_id(p) for p in deleted}
         result.note = f"commits {previous[:8]}..{head[:8]}: {len(changed_paths)} files changed, {len(deleted)} deleted"
+        if data_pages:
+            result.note += f" (incl. {len(data_pages)} pages built from changed data files)"
         self._read_files(changed_paths, sections, result)
         return result
 
@@ -225,6 +245,78 @@ class GitConnector(Connector):
         home = next((s for s in versioned if s["version"] == described), None)
         category = home["category"] if home else options.get("older_category") or section["category"]
         return {"version": described, "category": category, "keep": keeper[1] == rel, "keeper": keeper[1]}
+
+    def _data_driven_pages(self, data_versions: set[str], sections: list[dict], skip: set[str]) -> list[str]:
+        """Pages of the given versions that expand a data shortcode (hugo.DATA_SHORTCODE_RE)."""
+        if not data_versions:
+            return []
+        pages = []
+        for rel in _git(["ls-files"], cwd=self.checkout).splitlines():
+            section = self.section_for(rel, sections)
+            if rel in skip or not section or section["version"] not in data_versions or not self._wanted(rel, sections):
+                continue
+            path = self.checkout / rel
+            if path.is_file() and hugo.DATA_SHORTCODE_RE.search(path.read_text(encoding="utf-8", errors="replace")):
+                pages.append(rel)
+        return pages
+
+    # ------------------------------------------------------------------ versions page
+    def versions_page(self) -> Document | None:
+        """
+        One generated page: every product version, its current release and its status.
+
+        Per-page headers only say "current stable release"; questions such as "what is
+        the current release of ArangoDB / of the data platform?" are answered from here.
+        Rebuilt on every sync; it changes (and is reloaded) only when a release ships.
+        """
+        options = self.opt("versions_page")
+        if not options:
+            return None
+        lines = []
+        cdp_notes = self.checkout / options.get("cdp_release_notes", "")
+        if options.get("cdp_release_notes") and cdp_notes.is_file():
+            # "## v4.3.0 (November 2026)", "## v4.2.0-beta (October 2026)", "## v3.0.0 pre-release 2 (...)"
+            releases = re.findall(r"^##\s+(v?\d[^(\n]*?)\s*(?:\(([^)]*)\))?\s*$", cdp_notes.read_text(encoding="utf-8"), re.M)
+            final = [r for r in releases if not re.search(r"-|pre-?release|preview|beta|alpha|rc", r[0], re.I)]
+            if final:
+                latest, when = final[0]
+                older = [r for r in releases if r != final[0]]
+                lines += ["## Arango Contextual Data Platform (CDP)", "",
+                          f"The current release of the Arango Contextual Data Platform is {latest}" + (f", released {when}." if when else "."), ""]
+                if older:
+                    lines += ["Earlier releases, newest first: " + ", ".join(f"{v} ({w})" if w else v for v, w in older) + ".", ""]
+        versions = hugo.lifecycles_from_versions_file(self.checkout / self.opt("versions_file", "")) if self.opt("versions_file") else {}
+        if versions:
+            stable = next((n for n, i in versions.items() if i["alias"] == "stable"), "")
+            lines += ["## ArangoDB", ""]
+            if stable:
+                lines += [f"The current stable release of ArangoDB is {versions[stable]['release']} (the {stable} release line).", ""]
+            lines += ["| Version | Latest release | Status |", "|---|---|---|"]
+            for name, info in sorted(versions.items(), key=lambda kv: version_key(kv[0]), reverse=True):
+                if info["alias"] == "stable":
+                    status = "current stable release"
+                elif info["lifecycle"] == "planned":
+                    status = "in development, not released yet"
+                elif info["lifecycle"] == "deprecated":
+                    status = "deprecated" + (f" ({info['label']})" if info["label"] else "")
+                else:
+                    status = "supported" + (f" ({info['label']})" if info["label"] else "")
+                release = "not released yet" if info["lifecycle"] == "planned" else info["release"]
+                lines.append(f"| {name} | {release} | {status} |")
+            lines.append("")
+        if not lines:
+            return None
+        intro = ("Which versions of Arango's products exist, which release of each is the latest, "
+                 "and which one is current. What changed in a particular release is in that version's release notes.")
+        return Document(
+            doc_id=self.doc_id("#versions"),
+            source=self.source.name,
+            title="Arango product versions and current releases",
+            body=intro + "\n\n" + "\n".join(lines),
+            category=options.get("category", "cdp"),
+            url=self.opt("base_url", ""),
+            internal=self.source.internal,
+        )
 
     def _wanted(self, rel: str, sections: list[dict]) -> bool:
         if not self.section_for(rel, sections):
@@ -294,7 +386,9 @@ class GitConnector(Connector):
                     info = {"label": "end of life"}
                 extra = {}
                 if info.get("alias") == "stable":
-                    extra["Release status"] = f"current stable release ({info.get('release')})"
+                    # No patch number here: it would go stale on every page each patch release
+                    # (and reloading them all costs money). The versions page names it.
+                    extra["Release status"] = "current stable release"
                 elif info.get("alias") == "devel":
                     extra["Release status"] = "in development, not released yet"
                 elif info.get("label"):

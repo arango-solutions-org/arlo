@@ -20,8 +20,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .cdp import Platform
+from .documents import version_key
 from .settings import Settings, get_settings
 from .store import get_db, key_for
+from .facts import capability_facts, range_facts, release_facts
 from .timeline import timeline_facts
 
 # ArangoDB versions: 2.x, 3.x, 4.x (so "GPT-5.4" or "1.5 GB" are not taken for versions).
@@ -186,7 +188,9 @@ class QueryService:
             rule = "Answer for the latest release unless the question names a version."
         text = BASE_INSTRUCTIONS.format(version_rule=rule)
         if facts:
-            text += "\n\nFacts from Arlo's feature timeline (built from release notes and reference data; authoritative for which version added, deprecated or removed something):\n"
+            text += ("\n\nFacts from Arlo's feature timeline, release history and capability graph (built from release notes, "
+                     "reference data and CHANGELOGs; authoritative for release dates, counts, and which version added, "
+                     "deprecated or removed something):\n")
             text += "\n".join(f"- {f}" for f in facts)
         if extra:
             text += "\n\n" + extra
@@ -231,6 +235,11 @@ class QueryService:
     def prepare(self, question: str, version: str | None, mode: str | None = None):
         choice = self.choose_versions(question, version)
         facts = timeline_facts(self.db, question)
+        for extra in (release_facts, range_facts, capability_facts):
+            try:
+                facts += extra(self.db, question)
+            except Exception:  # a fact source must never break answering
+                pass
         route = self.route(question, choice, mode)
         if route.categories == ["amp"]:
             choice = VersionChoice()  # the managed platform has no ArangoDB version of its own
@@ -368,8 +377,7 @@ def _unversioned(vm: dict, category: str) -> bool:
     return not vm["categories"].get(category) and category not in vm.get("spans", {})
 
 
-def _version_key(v: str) -> tuple:
-    return tuple(int(p) if p.isdigit() else 99 for p in v.split("."))
+_version_key = version_key
 
 
 _service: QueryService | None = None

@@ -1,0 +1,180 @@
+"""
+Exact facts for questions that are about counting, comparing or dates rather than
+about what a page says. Each is one AQL query on the timeline graph; the result is
+handed to the LLM with the question (QueryService.prepare), like timeline_facts().
+
+  release_facts     "what was the current version in July 2024?", "what is the latest release?",
+                    "when was 3.12.4 released?"
+  range_facts       "what changed between 3.11 and 3.12?", "... between 3.10.3 and 3.12.14?"
+  capability_facts  "how many capabilities does CDP have?", "which capabilities does ArangoDB have?"
+"""
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from .documents import version_order
+from .releases import end_of_period, release_dates, releases_as_of
+
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december"]
+MONTH_RE = re.compile(r"\b(" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*\.?\s+(?:of\s+)?(20\d\d|19\d\d)\b", re.I)
+ISO_MONTH_RE = re.compile(r"\b(20\d\d|19\d\d)-(\d\d)(?:-(\d\d))?\b")
+YEAR_RE = re.compile(r"\b(?:in|during|by|as of|end of|early|late|mid)\s+(20\d\d|19\d\d)\b", re.I)
+NOW_RE = re.compile(r"\b(current|latest|newest|most recent|up[- ]to[- ]date)\b", re.I)
+CDP_RE = re.compile(r"\b(CDP|CxDP|data platform|contextual)\b", re.I)
+ARANGODB_RE = re.compile(r"\bArango ?DB\b", re.I)
+# ArangoDB versions (as in query.VERSION_RE) and CDP versions (v4.3.0).
+VERSION_RE = re.compile(r"(?<![\w.-])(?:v(?:ersion)?\s*)?([234])\.(\d{1,2}|x)(?:\.(\d{1,2}))?(?:[-.](\d{1,2}))?\b", re.I)
+CAPABILITY_RE = re.compile(r"\bcapabilit|\bhow many (?:features|services)\b|\bwhich features\b|\bfeature set\b", re.I)
+RANGE_RE = re.compile(r"\b(between|from|since|changed|changes|difference|differences|compare|compared|upgrade|new in)\b", re.I)
+
+
+def products_in(question: str) -> list[str]:
+    cdp, arangodb = bool(CDP_RE.search(question)), bool(ARANGODB_RE.search(question))
+    if cdp and not arangodb:
+        return ["cdp"]
+    if arangodb and not cdp:
+        return ["arangodb"]
+    return ["arangodb", "cdp"]
+
+
+def versions_in(question: str) -> list[str]:
+    found = []
+    for major, minor, patch, build in VERSION_RE.findall(question):
+        name = f"{major}.{minor.lower()}" + (f".{patch}" if patch else "") + (f"-{build}" if patch and build else "")
+        if name not in found:
+            found.append(name)
+    return found
+
+
+def period_in(question: str) -> tuple[str, str] | None:
+    """(label, last day) of a month or year the question names."""
+    if m := MONTH_RE.search(question):
+        month = next(i for i, name in enumerate(MONTHS, 1) if name.startswith(m.group(1).lower()))
+        return f"{MONTHS[month - 1].title()} {m.group(2)}", end_of_period(int(m.group(2)), month)
+    if m := ISO_MONTH_RE.search(question):
+        if m.group(3):
+            return m.group(0), m.group(0)
+        return m.group(0), end_of_period(int(m.group(1)), int(m.group(2)))
+    if m := YEAR_RE.search(question):
+        return m.group(1), end_of_period(int(m.group(1)), None)
+    return None
+
+
+PRODUCT_NAMES = {"arangodb": "ArangoDB", "cdp": "Arango Contextual Data Platform (CDP)"}
+
+
+# ---------------------------------------------------------------------------- releases
+def release_facts(db, question: str, today: str | None = None) -> list[str]:
+    period = period_in(question)
+    if period:
+        label, day = period
+    elif NOW_RE.search(question):
+        label, day = "today", today or date.today().isoformat()
+    else:
+        label = day = ""
+    facts = []
+    if day:
+        rows = releases_as_of(db, day)
+        for product in products_in(question):
+            lines = [r for r in rows if r["product"] == product]
+            if not lines:
+                facts.append(f"No {PRODUCT_NAMES[product]} release is recorded on or before {day}.")
+                continue
+            lines.sort(key=lambda r: version_order(r["name"]) or 0, reverse=True)
+            newest = lines[0]
+            text = (f"Release history: as of {label} ({day}), the newest {PRODUCT_NAMES[product]} release was "
+                    f"{newest['name']} (released {newest['release_date']}, release line {newest['line']})")
+            others = [f"{r['name']} ({r['release_date']})" for r in lines[1:4]]
+            if others:
+                text += "; the newest releases of the older lines still listed then: " + ", ".join(others)
+            facts.append(text + ".")
+    named = [v for v in versions_in(question) if re.fullmatch(r"\d+\.\d+\.\d+(-\d+)?", v)]
+    if named:
+        product = "cdp" if products_in(question) == ["cdp"] else "arangodb"
+        for name, when in release_dates(db, named[:4], product).items():
+            facts.append(f"Release date: {PRODUCT_NAMES[product]} {name} was released on {when}.")
+    return facts
+
+
+# ---------------------------------------------------------------------------- version ranges
+RANGE_QUERY = """
+FOR v IN arlo_versions
+  FILTER v.product == @product AND v.order > @low AND v.order <= @high
+  FOR f, e IN 1 INBOUND v arlo_feature_events
+    LET g = FIRST(FOR g IN 1 INBOUND f arlo_feature_group_members RETURN g.name)
+    RETURN {event: e.event, name: f.name, kind: f.kind, version: v.name, order: v.order, group: g, note: e.note}
+"""
+NOTABLE_KINDS = {"feature", "aql_function", "aql_keyword", "aql_feature", "index_type", "http_api", "tool",
+                 "deployment_mode", "storage_engine", "platform_service", "driver"}
+
+
+def _bounds(low: str, high: str) -> tuple[int, int]:
+    """Exclusive lower, inclusive upper bound. A release line covers all its releases: 3.12 -> 3.12.x."""
+    def line_end(v: str) -> int:
+        return (version_order(v) or 0) + 999_999
+    low_n = line_end(low) if re.fullmatch(r"\d+\.(\d+|x)", low) else version_order(low) or 0
+    high_n = line_end(high) if re.fullmatch(r"\d+\.(\d+|x)", high) else version_order(high) or 0
+    return low_n, high_n
+
+
+def range_facts(db, question: str, limit: int = 40) -> list[str]:
+    versions = versions_in(question)
+    if len(versions) < 2 or not RANGE_RE.search(question):
+        return []
+    product = "cdp" if products_in(question) == ["cdp"] else "arangodb"
+    low, high = sorted(versions[:2], key=lambda v: version_order(v) or 0)
+    low_n, high_n = _bounds(low, high)
+    rows = list(db.aql.execute(RANGE_QUERY, bind_vars={"product": product, "low": low_n, "high": high_n}))
+    if not rows:
+        return [f"Feature timeline: no recorded changes to {PRODUCT_NAMES[product]} after {low} up to {high}."]
+    counts: dict[str, int] = {}
+    groups: dict[str, int] = {}
+    for r in rows:
+        counts[r["event"]] = counts.get(r["event"], 0) + 1
+        if r["group"]:
+            groups[r["group"]] = groups.get(r["group"], 0) + 1
+    seen, notable = set(), []
+    for r in sorted(rows, key=lambda r: (r["order"], r["event"] != "removed", r["name"])):
+        if r["kind"] in NOTABLE_KINDS and (r["name"], r["event"]) not in seen:
+            seen.add((r["name"], r["event"]))
+            text = f"{r['event']} in {r['version']}: {r['name']}"
+            if r.get("note"):
+                text += f" - {r['note'][:140]}"
+            notable.append(text)
+    facts = [
+        f"Feature timeline, {PRODUCT_NAMES[product]} changes after {low} up to and including {high}: "
+        + ", ".join(f"{n} {e}" for e, n in sorted(counts.items(), key=lambda x: -x[1]))
+        + f" ({len(rows)} recorded changes in total, including startup options and metrics).",
+    ]
+    if groups:
+        top = sorted(groups.items(), key=lambda x: -x[1])[:15]
+        facts.append("Capabilities with the most changes in that range: " + ", ".join(f"{g} ({n})" for g, n in top) + ".")
+    facts += notable[:limit]
+    if len(notable) > limit:
+        facts.append(f"... and {len(notable) - limit} more named changes (the list above is in version order).")
+    return facts
+
+
+# ---------------------------------------------------------------------------- capabilities
+def capability_facts(db, question: str, limit: int = 120) -> list[str]:
+    if not CAPABILITY_RE.search(question):
+        return []
+    from .groups import capabilities
+
+    facts = []
+    for product in products_in(question):
+        caps = capabilities(db, product)
+        if not caps:
+            continue
+        current = [c for c in caps if c["current"]]
+        names = ", ".join(f"{c['name']}" + (f" (since {c['since']})" if c.get("since") else "") for c in current[:limit])
+        facts.append(
+            f"Capability graph: {PRODUCT_NAMES[product]} currently has {len(current)} capabilities "
+            f"({len(caps) - len(current)} more are no longer current; {sum(c['features'] for c in caps)} named features "
+            f"in total). These are Arlo's groups of the features named in the release notes and reference docs, "
+            f"not an official count. Current capabilities: {names}"
+            + (f", and {len(current) - limit} more." if len(current) > limit else ".")
+        )
+    return facts

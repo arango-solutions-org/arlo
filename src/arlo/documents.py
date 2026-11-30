@@ -3,8 +3,9 @@ The one document format every connector produces.
 
 A Document is clean Markdown plus metadata. Its identity is stable: the source
 system plus that system's own ID for it (a Jira key, a Confluence page ID, a
-file path in a repo, a Drive file ID, an upload ID). The content hash decides
-whether a document changed since the last sync.
+file path in a repo, a Drive file ID, an upload ID). The change key decides
+whether a document changed since the last sync: the rendered text without what
+does not change its meaning (see change_key()).
 """
 from __future__ import annotations
 
@@ -41,6 +42,11 @@ class Document:
     def content_hash(self) -> str:
         """Hash of what gets loaded: the text as rendered, which includes key metadata."""
         return hashlib.sha256(self.render().encode("utf-8")).hexdigest()
+
+    @property
+    def change_key(self) -> str:
+        """What decides whether the document changed: the text minus its date and tooling noise."""
+        return change_key(self.render())
 
     @property
     def file_name(self) -> str:
@@ -83,6 +89,7 @@ class Document:
         data = asdict(self)
         data.pop("body")
         data["hash"] = self.content_hash
+        data["change_key"] = self.change_key
         data["file_name"] = self.file_name
         return data
 
@@ -104,6 +111,62 @@ PRODUCT_LABELS = {
 
 
 # ---------------------------------------------------------------------------- names
+# Edits that do not change what a page says, so they must not count as a change
+# (every change is re-processed by the LLM, which costs money). Mostly renames in
+# the docs toolchain; add a pattern here when a sync shows a new one.
+TOOLING_EQUIVALENTS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"\bxpError\("), "expectedError("),  # example error marker, renamed 2026-11
+    (re.compile(r"\{\.fixed\}"), ""),  # Hugo table attribute
+    (re.compile(r"\benum: \[(\w+)\]"), r"const: \1"),  # OpenAPI single-value schema, rewritten 2026-11
+    (re.compile(r"^([ \t]*)```[\w+.-]*[ \t]*$", re.M), r"\1```"),  # code-fence language labels
+]
+# A whole fact of the header line ("... | Last updated: 2026-11-30 | Source: ..."), never body text.
+_LAST_UPDATED = re.compile(r"(?:^|(?<= \| ))Last updated: \d{4}-\d\d-\d\d(?= \| |$)")
+
+
+def change_key(rendered: str, header: bool = True) -> str:
+    """
+    Hash of a rendered document (Document.render()) ignoring what does not change its meaning.
+
+    Ignored: the "Last updated" date in the header (any commit touching a file moves
+    it), whitespace and line wrapping, and the TOOLING_EQUIVALENTS. Everything else
+    counts, including the other header facts (version, release status, lifecycle).
+    """
+    lines = rendered.split("\n", 3)
+    if len(lines) > 2:
+        # The facts line; the body may quote a date. header=False drops all facts (title and text only).
+        lines[2] = _LAST_UPDATED.sub("", lines[2]) if header else ""
+    text = "\n".join(lines)
+    for pattern, replacement in TOOLING_EQUIVALENTS:
+        text = pattern.sub(replacement, text)
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
+
+
+def version_key(version: str) -> tuple:
+    """
+    Sort key for versions: "3.9" < "3.12" < "3.12.10" < "3.12.10-1" (hotfix build) < "3.12.11" < "4.x".
+    """
+    base, _, build = str(version).strip().lstrip("vV").partition("-")
+    parts = tuple(int(p) if p.isdigit() else 99 for p in base.split("."))
+    return parts + (int(build) if build.isdigit() else 0,)
+
+
+_ORDER_RE = re.compile(r"^v?(\d+)\.(\d+|x)(?:\.(\d+))?(?:[-.](\d+))?", re.I)
+
+
+def version_order(version: str) -> int | None:
+    """
+    A sortable number for range queries in AQL: 3.12.14 -> 3_012_014_000, 3.11.14-6 -> 3_011_014_006,
+    3.12 (a release line) -> 3_012_000_000 (as its .0 release), 4.x -> 4_099_000_000. None if not a version.
+    """
+    match = _ORDER_RE.match(str(version).strip())
+    if not match:
+        return None
+    major, minor, patch, build = match.groups()
+    minor_n = 99 if minor.lower() == "x" else int(minor)
+    return int(major) * 10**9 + minor_n * 10**6 + int(patch or 0) * 10**3 + int(build or 0)
+
+
 def slugify(text: str, max_length: int = 80) -> str:
     text = re.sub(r"\.(md|markdown|html?|txt|pdf|docx)$", "", text, flags=re.I)
     text = re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()

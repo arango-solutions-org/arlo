@@ -6,11 +6,13 @@ Arlo's own collections, in the same database as the knowledge graph.
     arlo_sync_runs       one per `arlo sync` / Sync now: what was collected and loaded
     arlo_changes         every added / changed / removed document, and when
     arlo_review          the review queue for documents added from the admin page
-    arlo_features        feature timeline: AQL functions, APIs, options, features ...
-    arlo_versions        versions (3.10, 3.11.0, 4.0 ...)
+    arlo_features        feature timeline: AQL functions, APIs, options, features ... (product arangodb | cdp)
+    arlo_versions        releases and release lines (3.12, 3.12.14, cdp-4.3.0), with release_date
+    arlo_feature_groups  capabilities: features grouped (vector index, RBAC, SmartGraphs ...)
     arlo_feature_events  edge: feature -> version, with event introduced | deprecated | removed | changed
     arlo_feature_links   edge: feature -> feature, replaced_by
-    arlo_timeline        the named graph over the four above
+    arlo_feature_group_members  edge: group -> feature
+    arlo_timeline        the named graph over the collections above
 
 AutoGraph's collections use the project prefix (arlokb_*); ours use arlo_*.
 """
@@ -33,8 +35,14 @@ DOCUMENT_COLLECTIONS = [
     "arlo_review",
     "arlo_features",
     "arlo_versions",
+    "arlo_feature_groups",
 ]
-EDGE_COLLECTIONS = ["arlo_feature_events", "arlo_feature_links"]
+EDGE_COLLECTIONS = ["arlo_feature_events", "arlo_feature_links", "arlo_feature_group_members"]
+TIMELINE_EDGES = [
+    {"edge_collection": "arlo_feature_events", "from_vertex_collections": ["arlo_features"], "to_vertex_collections": ["arlo_versions"]},
+    {"edge_collection": "arlo_feature_links", "from_vertex_collections": ["arlo_features"], "to_vertex_collections": ["arlo_features"]},
+    {"edge_collection": "arlo_feature_group_members", "from_vertex_collections": ["arlo_feature_groups"], "to_vertex_collections": ["arlo_features"]},
+]
 TIMELINE_GRAPH = "arlo_timeline"
 
 _lock = threading.Lock()
@@ -101,22 +109,21 @@ def ensure_schema(db: StandardDatabase) -> None:
     db.collection("arlo_sync_runs").add_persistent_index(["started_at"])
     db.collection("arlo_review").add_persistent_index(["status", "submitted_at"])
     db.collection("arlo_features").add_persistent_index(["name_lower"])
+    db.collection("arlo_features").add_persistent_index(["product", "kind"], sparse=True)
+    db.collection("arlo_versions").add_persistent_index(["product", "order"], sparse=True)
+    db.collection("arlo_versions").add_persistent_index(["product", "release_date"], sparse=True)
+    db.collection("arlo_feature_groups").add_persistent_index(["product"])
+    # Vertex-centric indexes: "what happened to this feature" / "what happened in this version",
+    # filtered by event, without scanning every edge of the vertex.
+    db.collection("arlo_feature_events").add_persistent_index(["_from", "event"])
+    db.collection("arlo_feature_events").add_persistent_index(["_to", "event"])
     if not db.has_graph(TIMELINE_GRAPH):
-        db.create_graph(
-            TIMELINE_GRAPH,
-            edge_definitions=[
-                {
-                    "edge_collection": "arlo_feature_events",
-                    "from_vertex_collections": ["arlo_features"],
-                    "to_vertex_collections": ["arlo_versions"],
-                },
-                {
-                    "edge_collection": "arlo_feature_links",
-                    "from_vertex_collections": ["arlo_features"],
-                    "to_vertex_collections": ["arlo_features"],
-                },
-            ],
-        )
+        db.create_graph(TIMELINE_GRAPH, edge_definitions=TIMELINE_EDGES)
+    else:
+        graph = db.graph(TIMELINE_GRAPH)
+        for definition in TIMELINE_EDGES:
+            if not graph.has_edge_definition(definition["edge_collection"]):
+                graph.create_edge_definition(**definition)
     _schema_ready.add(db.name)
 
 

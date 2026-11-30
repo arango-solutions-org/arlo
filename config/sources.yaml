@@ -74,6 +74,11 @@ sources:
     # of each page (its own version's folder first, else the newest), tagged with the version
     # it describes and put in that version's category; 3.0 - 3.9 go to older_category.
     release_notes: {folder: release-notes, older_category: arangodbhistory}
+    # A generated page with every version's current release (pages themselves only say
+    # "current stable release"). In cdp, which every question searches.
+    versions_page: {category: cdp, cdp_release_notes: site/content/contextual-data-platform/release-notes/_index.md}
+    # Release dates for the timeline (releases.py): the CHANGELOG of each release branch of this repo.
+    changelog_repo: arangodb/arangodb
     sections:
       - {path: site/content/arangodb/3.12, product: arangodb, version: "3.12", category: arangodb312}
       - {path: site/content/arangodb/4.x, product: arangodb, version: "4.x", category: arangodb4x}

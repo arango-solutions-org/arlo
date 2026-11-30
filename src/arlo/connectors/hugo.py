@@ -62,6 +62,16 @@ def url_for(rel_path: str, base_url: str, content_root: str = "site/content") ->
     return base_url.rstrip("/") + "/" + (rel + "/" if rel else "")
 
 
+# Shortcodes that render a table from site/data/<version>/ (render_data_shortcode).
+DATA_SHORTCODE_RE = re.compile(r"\{\{%\s*(program-options|error-codes|exit-codes|metrics|optimizer-rules)\s*([^%]*?)%\}\}")
+
+
+def data_version(rel_path: str) -> str | None:
+    """"3.12" for site/data/3.12/errors.yaml: the version whose data-driven pages it feeds."""
+    match = re.match(r"^site/data/([^/]+)/", rel_path)
+    return match.group(1) if match else None
+
+
 def clean(text: str, repo_root: Path, version: str) -> str:
     """Hugo Markdown body (front matter already removed) -> plain Markdown."""
 
@@ -79,9 +89,7 @@ def clean(text: str, repo_root: Path, version: str) -> str:
         except Exception as exc:  # a missing data file must not stop the sync
             return f"\n*(Reference table `{name}` could not be expanded: {exc})*\n"
 
-    text = re.sub(
-        r"\{\{%\s*(program-options|error-codes|exit-codes|metrics|optimizer-rules)\s*([^%]*?)%\}\}", expand, text
-    )
+    text = DATA_SHORTCODE_RE.sub(expand, text)
 
     def shortcode(match: re.Match) -> str:
         name = match.group(1)

@@ -34,6 +34,32 @@ def test_hash_changes_with_content_and_metadata_but_not_bookkeeping():
     assert base.content_hash == doc(extra={"_stamp": "123"}).content_hash  # "_" keys are not content
 
 
+def test_change_key_ignores_date_whitespace_and_tooling_but_not_content():
+    base = doc(body="Run it:\n\n```js\ndb._drop(x); // xpError(E)\n```\n\n| a |\n{.fixed}\n" + "text " * 20,
+               last_modified="2026-11-01T00:00:00Z", version="3.12")
+    same = doc(body="Run it:\n\n```aql\ndb._drop(x); // expectedError(E)\n```\n\n| a |\n" + "text  " * 20,
+               last_modified="2026-11-30T00:00:00Z", version="3.12")
+    assert base.content_hash != same.content_hash
+    assert base.change_key == same.change_key
+    assert base.change_key != doc(body=base.body + "more", version="3.12").change_key
+    assert base.change_key != doc(body=base.body, version="3.11").change_key  # header facts count
+    quoted = doc(body="Last updated: 2026-11-01 is in the text " * 5)
+    assert quoted.change_key != doc(body="Last updated: 2026-11-30 is in the text " * 5).change_key
+
+
+def test_corpus_keeps_the_stored_version_when_only_noise_changed(tmp_path: Path):
+    corpus = Corpus(tmp_path)
+    corpus.upsert(doc(last_modified="2026-11-01T00:00:00Z"))
+    stored = dict(corpus.documents["git:o/r:a/b.md"])
+    assert corpus.upsert(doc(last_modified="2026-11-30T00:00:00Z")) == "unchanged"
+    assert corpus.documents["git:o/r:a/b.md"] == stored  # hash and file untouched: nothing to load
+    assert "2026-11-01" in corpus.read_text("git:o/r:a/b.md")
+    del corpus.documents["git:o/r:a/b.md"]["change_key"]  # manifests written before the change key
+    assert corpus.upsert(doc(last_modified="2026-12-07T00:00:00Z")) == "unchanged"
+    assert corpus.upsert(doc(body="Changed " * 30, last_modified="2026-12-07T00:00:00Z")) == "changed"
+    assert "2026-12-07" in corpus.read_text("git:o/r:a/b.md")
+
+
 def test_header_carries_version_lifecycle_and_date():
     text = doc(version="4.x", lifecycle="planned", last_modified="2026-11-01T10:00:00Z", url="https://x/y").render()
     assert "Version: 4.x" in text and "Lifecycle: planned" in text
@@ -332,3 +358,216 @@ def test_release_notes_keep_one_copy_tagged_with_the_version_they_describe(tmp_p
     assert note[pages[4]]["keep"] is True
     assert note[pages[5]] is None  # pages directly in release-notes/ stay with their folder
     assert [p for p in pages if c._wanted(p, sections)] == [pages[0], pages[3], pages[4], pages[5]]
+
+
+def test_version_key_orders_patch_and_hotfix_releases():
+    from arlo.documents import version_key
+
+    ordered = ["3.9", "3.10", "3.12", "3.12.9", "3.12.9-2", "3.12.10", "3.12.10-1", "3.12.11", "4.x"]
+    assert sorted(reversed(ordered), key=version_key) == ordered
+    assert version_key("v3.12.14") == version_key("3.12.14")
+
+
+def test_versions_page_names_current_releases_and_skips_prereleases(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from arlo.connectors.git import GitConnector
+
+    root = tmp_path / "repo"
+    (root / "data").mkdir(parents=True)
+    (root / "data/versions.yaml").write_text(
+        '/arangodb/:\n'
+        '  - {name: "4.x", version: "4.0.0", alias: devel, inDevelopment: true}\n'
+        '  - {name: "3.12", version: "3.12.14", alias: stable}\n'
+        '  - {name: "3.11", version: "3.11.14", alias: "3.11", label: "OEM LTS"}\n'
+        '  - {name: "3.10", version: "3.10.14", alias: "3.10", deprecated: true}\n'
+    )
+    (root / "notes.md").write_text(
+        "---\ntitle: x\n---\n## v4.4.0-beta (December 2026)\n\nx\n\n## v4.3.0 (November 2026)\n\nx\n\n"
+        "## v4.2.0 (November 2026)\n\n## v3.0.0 pre-release 2 (October 2025)\n"
+    )
+    source = SimpleNamespace(name="docs", internal=False, options={
+        "repo": "https://github.com/o/r.git", "base_url": "https://docs/", "versions_file": "data/versions.yaml",
+        "versions_page": {"category": "cdp", "cdp_release_notes": "notes.md"},
+    })
+
+    class Fake(GitConnector):
+        checkout = root
+
+    c = Fake.__new__(Fake)
+    c.source, c.options = source, source.options
+    page = c.versions_page()
+    text = page.render()
+    assert page.category == "cdp" and page.doc_id == "git:o/r:#versions"
+    assert "current release of the Arango Contextual Data Platform is v4.3.0, released November 2026" in text
+    assert "v4.4.0-beta (December 2026)" in text and "v3.0.0 pre-release 2 (October 2025)" in text
+    assert "current stable release of ArangoDB is 3.12.14" in text
+    assert "| 3.12 | 3.12.14 | current stable release |" in text
+    assert "| 3.11 | 3.11.14 | supported (OEM LTS) |" in text
+    assert "| 4.x | not released yet |" in text and "| 3.10 | 3.10.14 | deprecated |" in text
+    assert text.index("| 4.x") < text.index("| 3.12") < text.index("| 3.11") < text.index("| 3.10")
+    c.options = {}
+    assert c.versions_page() is None  # only when configured
+
+
+def test_page_release_status_has_no_patch_number(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from arlo.connectors.base import CollectResult
+    from arlo.connectors.git import GitConnector
+
+    root = tmp_path / "repo"
+    (root / "content/3.12").mkdir(parents=True)
+    (root / "content/3.12/page.md").write_text("---\ntitle: Page\n---\n" + "Some real text here. " * 5)
+    (root / "versions.yaml").write_text('/arangodb/:\n  - {name: "3.12", version: "3.12.14", alias: stable}\n')
+    source = SimpleNamespace(name="docs", internal=False, options={
+        "repo": "https://github.com/o/r.git", "versions_file": "versions.yaml",
+        "sections": [{"path": "content/3.12", "version": "3.12", "category": "arangodb312"}],
+    })
+
+    class Fake(GitConnector):
+        checkout = root
+
+        def last_modified_dates(self, paths):
+            return {}
+
+    c = Fake.__new__(Fake)
+    c.source, c.options = source, source.options
+    result = CollectResult()
+    c._read_files(["content/3.12/page.md"], c.sections(), result)
+    assert result.documents[0].extra["Release status"] == "current stable release"
+
+
+def test_incremental_sync_rereads_pages_built_from_changed_data_files(tmp_path: Path):
+    import subprocess
+    from types import SimpleNamespace
+
+    from arlo.connectors.git import GitConnector
+
+    root = tmp_path / "repo"
+    (root / "site/content/3.12").mkdir(parents=True)
+    (root / "site/data/3.12").mkdir(parents=True)
+    (root / "site/content/3.12/error-codes.md").write_text("---\ntitle: Error codes\n---\n{{% error-codes %}}\n")
+    (root / "site/content/3.12/plain.md").write_text("---\ntitle: Plain\n---\n" + "Plain text page. " * 5)
+    errors = root / "site/data/3.12/errors.yaml"
+    errors.write_text('- {name: ERROR_FAILED, text: "failed", desc: "General error.", code: 1}\n')
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    first = git("rev-parse", "HEAD")
+    errors.write_text('- {name: ERROR_FAILED, text: "failed", desc: "A general error occurred.", code: 1}\n')
+    git("commit", "-qam", "data only")
+
+    source = SimpleNamespace(name="docs", internal=False, options={
+        "repo": "https://github.com/o/r.git", "flavor": "hugo",
+        "sections": [{"path": "site/content/3.12", "version": "3.12", "category": "arangodb312"}],
+    })
+
+    class Fake(GitConnector):
+        checkout = root
+
+        def update_checkout(self):
+            return git("rev-parse", "HEAD")
+
+    c = Fake(source, None, {"commit": first}, {"x": {}})
+    c.cursor["sections"] = c._section_signature()
+    result = c.collect()
+    assert [d.doc_id for d in result.documents] == ["git:o/r:site/content/3.12/error-codes.md"]
+    assert "A general error occurred." in result.documents[0].body
+    assert "1 pages built from changed data files" in result.note
+
+
+# ---------------------------------------------------------------------------- releases, capabilities, facts
+def test_version_order_sorts_lines_patches_and_hotfixes():
+    from arlo.documents import version_order
+
+    assert version_order("3.12.14") == 3_012_014_000
+    assert version_order("3.11.14-6") == 3_011_014_006
+    assert version_order("3.12") == version_order("3.12.0") < version_order("3.12.1") < version_order("4.x")
+    assert version_order("v4.3.0") == 4_003_000_000 and version_order("GPT") is None
+
+
+def test_changelog_and_cdp_release_notes_give_release_dates():
+    from arlo.releases import arangodb_name, parse_cdp_release_notes, parse_changelog, version_document
+
+    changelog = ("v3.11.14.2 (XXXX-XX-XX)\n---\n\nv3.11.14.1 (2025-07-13)\n---\n* fix\n\n3.12.0-rc.1 (2024-03-01)\n"
+                 "3.12.1 (2024-07-21)\n-----\n* x (2024-01-01)\n")
+    assert parse_changelog(changelog) == {"3.11.14-1": "2025-07-13", "3.12.0-rc.1": "2024-03-01", "3.12.1": "2024-07-21"}
+    assert arangodb_name("v3.11.14.1") == "3.11.14-1"
+    notes = "## v4.3.0 (November 2026)\n\n## v4.2.0-beta (October 2026)\n\n## v4.0.0 (April 2026, General Availability)\n"
+    assert parse_cdp_release_notes(notes) == {"4.3.0": "2026-11", "4.2.0-beta": "2026-10", "4.0.0": "2026-04"}
+    assert version_document("4.3.0", "cdp") | {} == {"_key": "cdp-4.3.0", "name": "4.3.0", "product": "cdp", "line": "4.3",
+                                                      "order": 4_003_000_000, "prerelease": False}
+    assert version_document("4.2.0-beta", "cdp")["prerelease"] is True
+    assert version_document("3.11.14-1", "arangodb")["line"] == "3.11"
+
+
+def test_cdp_release_notes_are_read_per_version_section(tmp_path: Path):
+    from arlo.timeline import cdp_sections
+
+    corpus = Corpus(tmp_path)
+    corpus.upsert(doc("git:arangodb/docs-hugo:site/content/contextual-data-platform/release-notes/_index.md"))
+    corpus.upsert(doc("git:arangodb/docs-hugo:site/content/contextual-data-platform/release-notes/service-versions.md"))
+    corpus.upsert(doc("git:arangodb/docs-hugo:site/content/contextual-data-platform/get-started.md"))
+    pages = release_note_documents(corpus)
+    assert list(pages) == ["git:arangodb/docs-hugo:site/content/contextual-data-platform/release-notes/_index.md"]
+    sections = cdp_sections("# Notes\n\nintro\n\n## v4.3.0 (November 2026)\n\nRBAC.\n\n### Sub\n\n## v4.2.0-beta (October 2026)\n\nBeta.\n")
+    assert [v for v, _ in sections] == ["4.3.0", "4.2.0-beta"]
+    assert "RBAC." in sections[0][1] and "### Sub" in sections[0][1] and "Beta." not in sections[0][1]
+
+
+def test_page_key_ignores_header_facts():
+    from arlo.documents import change_key
+
+    a = doc(version="3.12", extra={"Release status": "current stable release (3.12.13)"}).render()
+    b = doc(version="3.12", extra={"Release status": "current stable release"}).render()
+    assert change_key(a) != change_key(b)
+    assert change_key(a, header=False) == change_key(b, header=False)
+    assert change_key(a, header=False) != change_key(doc(body="Other " * 30).render(), header=False)
+
+
+def test_fact_triggers_find_versions_periods_and_products():
+    from arlo.facts import _bounds, period_in, products_in, versions_in
+
+    assert versions_in("What changed between 3.10.3 and 3.12.14?") == ["3.10.3", "3.12.14"]
+    assert versions_in("between 3.11 and 3.12 (current stable), not GPT-5.4 or 1.5 GB") == ["3.11", "3.12"]
+    assert period_in("What was the current version in July of 2024?") == ("July 2024", "2024-07-31")
+    assert period_in("in Feb 2024") == ("February 2024", "2024-02-29")
+    assert period_in("as of 2023") == ("2023", "2023-12-31")
+    assert period_in("what is new in 3.12?") is None
+    assert products_in("How many capabilities does Arango CDP have?") == ["cdp"]
+    assert products_in("ArangoDB 3.12") == ["arangodb"] and products_in("Arango") == ["arangodb", "cdp"]
+    low, high = _bounds("3.11", "3.12")
+    assert low == 3_011_999_999 and high == 3_012_999_999  # all of 3.12, nothing of 3.11
+    assert _bounds("3.10.3", "3.12.14") == (3_010_003_000, 3_012_014_000)
+
+
+def test_group_keys_are_product_scoped_slugs():
+    from arlo.groups import _group_doc, group_key
+
+    assert group_key("arangodb", "Vector Indexes!") == "arangodb_vector_indexes"
+    assert _group_doc("cdp", {"slug": "rbac", "name": "Role-based access control"})["_key"] == "cdp_rbac"
+    assert _group_doc("cdp", {"slug": "x"}) is None  # a group needs a name
+
+
+def test_hotfix_dates_older_than_their_release_are_dropped():
+    from arlo.releases import plausible
+
+    dates = {"3.11.14": "2025-05-14", "3.11.14-3": "2022-02-23", "3.11.14-4": "2026-05-20"}
+    assert not plausible("3.11.14-3", dates["3.11.14-3"], dates)
+    assert plausible("3.11.14-4", dates["3.11.14-4"], dates) and plausible("3.11.14", "2025-05-14", dates)
+
+
+def test_release_name_maps_lines_to_first_release():
+    from arlo.releases import release_name
+
+    assert release_name("3.12") == "3.12.0"
+    assert release_name("v3.12") == "3.12.0"
+    assert release_name("3.12.4") == "3.12.4"
+    assert release_name("3.12.10-1") == "3.12.10-1"
+    assert release_name("4.x") == "4.x"
