@@ -96,10 +96,9 @@ def _dump_command(settings: Settings, target: Path, threads: int) -> tuple[list[
 
 
 def _describe_database(settings: Settings) -> dict:
-    from .store import get_db, system_db
+    from .store import database_exists, get_db
 
-    sys_db = system_db(settings)
-    if not sys_db.has_database(settings.db_name):
+    if not database_exists(settings):
         raise BackupError(f"There is no database {settings.db_name!r} on {settings.arango_url} to back up.")
     db = get_db(settings, create=False)
     collections = {
@@ -111,7 +110,7 @@ def _describe_database(settings: Settings) -> dict:
         "FOR d IN arlo_documents COLLECT category = d.category, status = d.status WITH COUNT INTO n RETURN {category, status, n}"
     )) if "arlo_documents" in collections else []
     return {
-        "server_version": sys_db.version(),
+        "server_version": db.version(),
         "collections": collections,
         "graphs": [g["name"] for g in db.graphs()],
         "views": [v["name"] for v in db.views()],

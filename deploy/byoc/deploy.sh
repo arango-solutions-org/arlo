@@ -6,9 +6,12 @@
 #   deploy/byoc/deploy.sh --list        show the deployed services
 #
 # Reads .env from the repository root. Required there (or in the environment):
-#   ARANGO_URL, ARANGO_USERNAME, ARANGO_PASSWORD, OPENAI_API_KEY, GITHUB_TOKEN
-#   ARLO_IMAGE                     e.g. ghcr.io/arango-solutions-org/arlo:1.1.0 (pushed, pullable by the platform)
+#   ARANGO_URL, OPENAI_API_KEY
+#   ARANGO_USERNAME, ARANGO_PASSWORD             Arlo's own user (arlo_user, from `arlo setup-user`): the service runs as it
+#   ARANGO_ADMIN_USERNAME, ARANGO_ADMIN_PASSWORD  the login that deploys (Container Manager; `ai-developer` with RBAC)
 # Optional:
+#   ARLO_IMAGE=ghcr.io/arango-solutions-org/arlo:latest   built by .github/workflows/image.yml on every push to main
+#   GITHUB_TOKEN                   only while the arlo repository is private (read access to it)
 #   ARLO_SERVICE_NAME=arlo         route: /_service/uds/_db/<ARLO_DB_NAME>/<ARLO_SERVICE_NAME>/
 #   ARLO_SERVICE_ARANGO_URL        the database URL as the service sees it (default: ARANGO_URL)
 #   ARLO_IMAGE_PULL_SECRET         Kubernetes secret for a private registry
@@ -20,12 +23,14 @@ MODE="${1:-deploy}"
 if [[ -f .env ]]; then set -a; source .env >/dev/null 2>&1; set +a; fi
 
 : "${ARANGO_URL:?set ARANGO_URL}" "${ARANGO_USERNAME:?set ARANGO_USERNAME}" "${ARANGO_PASSWORD:?set ARANGO_PASSWORD}"
+ADMIN_USER="${ARANGO_ADMIN_USERNAME:-$ARANGO_USERNAME}"
+ADMIN_PASSWORD="${ARANGO_ADMIN_PASSWORD:-$ARANGO_PASSWORD}"
 PLATFORM="$(python3 -c 'import sys; from urllib.parse import urlsplit; u=urlsplit(sys.argv[1].split(" #")[0].strip()); print(f"{u.scheme}://{u.netloc}")' "$ARANGO_URL")"
 CURL=(curl -sS --fail-with-body)
 [[ "${ARANGO_VERIFY_TLS:-true}" =~ ^(false|0|no)$ ]] && CURL+=(-k)
 
 token() {
-  python3 - "$ARANGO_USERNAME" "$ARANGO_PASSWORD" <<'PY' | "${CURL[@]}" -X POST "$PLATFORM/_open/auth" -H "Content-Type: application/json" -d @- \
+  python3 - "$ADMIN_USER" "$ADMIN_PASSWORD" <<'PY' | "${CURL[@]}" -X POST "$PLATFORM/_open/auth" -H "Content-Type: application/json" -d @- \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["jwt"])'
 import json, sys
 print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))
@@ -38,8 +43,12 @@ if [[ "$MODE" == "--list" ]]; then
   exit 0
 fi
 
-: "${ARLO_IMAGE:?set ARLO_IMAGE to the pushed image, e.g. ghcr.io/<org>/arlo:1.1.0}"
-: "${OPENAI_API_KEY:?set OPENAI_API_KEY}" "${GITHUB_TOKEN:?set GITHUB_TOKEN (read access to the arlo repository)}"
+export ARLO_IMAGE="${ARLO_IMAGE:-ghcr.io/arango-solutions-org/arlo:latest}"
+: "${OPENAI_API_KEY:?set OPENAI_API_KEY}"
+if [[ "$ARANGO_USERNAME" == "root" || "$ARANGO_USERNAME" == "$ADMIN_USER" && -n "${ARANGO_ADMIN_USERNAME:-}" ]]; then
+  echo "! The service would run as '$ARANGO_USERNAME'. Create Arlo's own user first: arlo setup-user --write-env" >&2
+  [[ "$MODE" == "--dry-run" ]] || exit 1
+fi
 NAME="${ARLO_SERVICE_NAME:-arlo}"
 DB="${ARLO_DB_NAME:-arlo}"
 ROUTE="$PLATFORM/_service/uds/_db/$DB/$NAME"
@@ -63,7 +72,6 @@ env = {
     "ARANGO_PASSWORD": e["ARANGO_PASSWORD"],
     "ARANGO_VERIFY_TLS": e.get("ARANGO_VERIFY_TLS", "true"),
     "OPENAI_API_KEY": e["OPENAI_API_KEY"],
-    "GITHUB_TOKEN": e["GITHUB_TOKEN"],
     "ARLO_DB_NAME": e["DB"],
     "ARLO_PROJECT": e.get("ARLO_PROJECT", "arlokb"),
     "ARLO_PUBLIC_URL": e["ROUTE"],
@@ -71,6 +79,8 @@ env = {
     "ARLO_CODE_REF": e.get("ARLO_CODE_REF", "main"),
     "ARLO_CORPUS_IN_DB": "true",
 }
+if e.get("GITHUB_TOKEN"):  # only needed while the repository is private
+    env["GITHUB_TOKEN"] = e["GITHUB_TOKEN"]
 if e.get("ARLO_IMAGE_PULL_SECRET"):
     env["imagePullSecrets"] = [e["ARLO_IMAGE_PULL_SECRET"]]
 if e["MODE"] == "--dry-run":

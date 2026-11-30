@@ -1,26 +1,32 @@
 # Arlo
 
 Ask natural-language questions about **ArangoDB** and the **Arango Contextual Data Platform (CDP)**, answered with
-GraphRAG on CDP, from a web page or from Claude (MCP). Internal to Arango.
+GraphRAG on CDP, from a web page or from Claude (MCP).
 
-Arlo collects the public documentation from source (all versions), release notes, reference data, and approved
-internal documents; loads them into CDP with **AutoGraph** (knowledge graph per product/version) and answers with
-the **AutoRAG** retriever. A **feature timeline** graph records when each AQL function, API, startup option, metric
-or feature was introduced, deprecated or removed, so Arlo can answer *"does this work on 3.11?"* and *"why does
-this fail? It was removed in Y, use Z"*.
+Arlo collects the public documentation from source (all versions), release notes, reference data, and optionally
+approved internal documents; loads them into CDP with **AutoGraph** (a knowledge graph per product/version) and
+answers with the **AutoRAG** retriever. Next to that it keeps exact data the documents only describe:
 
-See [docs/v1.00_build_plan.md](docs/v1.00_build_plan.md) for the plan this implements.
+- a **feature timeline**: when each AQL function, API, startup option, metric or feature was introduced,
+  deprecated or removed, so Arlo can answer *"does this work on 3.11?"* and *"it was removed in Y, use Z"*;
+- **release history**: every ArangoDB and CDP release with its date (*"what was current in July 2024?"*);
+- **capabilities**: the features grouped into the capabilities a customer would name (*"how many capabilities
+  does CDP have?"*).
+
+It runs on a laptop, in Docker, or on the data platform itself as a Container Manager service (an App in the
+platform's catalog) with its weekly sync built in. See [docs/v1.00_build_plan.md](docs/v1.00_build_plan.md) for the
+original plan.
 
 ```
- sources ──► collect ──► data/corpus (+ manifest) ──► load ──► CDP: File Manager → AutoGraph → knowledge graph
- (git, drop folder,       normalise, hash,                     (Incremental Graph Updates for changes)
-  links, Jira, Confluence, change detection                             │
-  Drive, web)                    │                                      ▼
-                                 └──► feature timeline ──► arlo_timeline graph      AutoRAG retriever
-                                      (release notes + reference data)                     │
-                                                        query service (version filter, timeline facts, sources)
-                                                          ├── web UI: ask page + admin page
-                                                          └── MCP server ──► Claude Desktop / Claude Code
+ sources ──► collect ──► corpus (+ manifest; state also in the DB) ──► load ──► CDP: File Manager → AutoGraph
+ (git, drop folder,       normalise, hash,                                      (Incremental Graph Updates)
+  links, Jira, Confluence, change detection                                              │
+  Drive, web)                    │                                                       ▼
+                                 └──► timeline, release dates, capabilities          AutoRAG retriever
+                                      (arlo_timeline graph)                                │
+                                                  query service (version filter, exact facts, sources)
+                                                    ├── web UI: Ask Arlo, chat, admin (+ weekly sync scheduler)
+                                                    └── MCP server ──► Claude Desktop / Claude Code
 ```
 
 ## Quick start (laptop)
@@ -30,13 +36,14 @@ You need Python 3.12+, git, and a CDP with the AI Suite (the local platform from
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-cp .env.example .env        # then fill in ARANGO_* and OPENAI_API_KEY
+cp .env.example .env        # then fill in ARANGO_URL, an administrator login, OPENAI_API_KEY
 source .venv/bin/activate
 
+arlo setup-user --write-env # create arlo_user (read/write on the Arlo database only) and switch .env to it
 arlo collect                # pull the docs into data/corpus (local, free, ~10 s)
 arlo load --dry-run         # what would be loaded per category, and how many tokens
-arlo sync                   # collect + load into CDP + feature timeline + smoke test
-arlo serve                  # http://127.0.0.1:8080 (ask) and /admin
+arlo sync                   # collect + load into CDP + smoke test + feature timeline
+arlo serve                  # http://127.0.0.1:8080/ask (Ask Arlo), / (chat), /admin
 arlo ask "Does FULLTEXT() still work in 3.12?"
 ```
 
@@ -52,33 +59,61 @@ ARLO_DB_NAME=arlodev ARLO_PROJECT=arlodev arlo teardown --yes
 
 ```bash
 docker compose up -d --build            # query service + UI + admin on http://localhost:8080
-docker compose run --rm sync            # one sync (what cron runs)
+docker compose run --rm sync            # one sync
 docker compose run --rm sync status     # any arlo command
 ```
 
 Compose uses `ARANGO_URL` from `.env`. Inside a container, a `127.0.0.1`/`localhost` URL (the port-forward of a
 local platform) is turned into `host.docker.internal`, which reaches the host. `data/` and `config/` are mounted.
 
-### Scheduling
+The image (`Dockerfile`) is built by GitHub Actions on every push to `main` and published as
+`ghcr.io/arango-solutions-org/arlo` (`:latest`, `:sha-<commit>`, and `:<version>` for `v*` tags); see
+[.github/workflows/image.yml](.github/workflows/image.yml).
 
-Arlo only does batch syncs; whatever runs it decides when. Weekly, Sunday midnight, from cron on the laptop:
+## Run it on the data platform (recommended)
 
-```cron
-0 0 * * 0  cd /path/to/arlo && .venv/bin/arlo sync --trigger schedule >> data/cron.log 2>&1
+Arlo runs as one long-lived Container Manager service ("bring your own container"), registered as an App:
+the web UI and API under `https://<platform>:8529/_service/uds/_db/arlo/arlo/`, and the **weekly sync built in**
+(Saturday 00:00 UTC). It needs no volume and no Kubernetes access: the corpus state is kept in the `arlo`
+database, and each sync runs the latest code from `main`. See **[deploy/byoc/README.md](deploy/byoc/README.md)**:
+
+```bash
+deploy/byoc/deploy.sh --dry-run     # the request, secrets masked
+deploy/byoc/deploy.sh               # deploy (as ARANGO_ADMIN_USERNAME; the service runs as arlo_user)
 ```
 
-On Kubernetes, [deploy/k8s/arlo.yaml](deploy/k8s/arlo.yaml) has the API Deployment and a weekly `CronJob`.
+### Other ways to schedule the sync
+
+Every sync, wherever it runs, restores the newest corpus state from the database first, and a database lock
+keeps two syncs (or a sync and an `arlo load`) from overlapping.
+
+| Where | How |
+|---|---|
+| `arlo serve` anywhere | `ARLO_SYNC_SCHEDULE="0 0 * * 6"` (cron syntax, UTC; the image sets this) |
+| a Linux host | cron: `0 0 * * 6 docker run --rm --env-file /path/.env --entrypoint python ghcr.io/arango-solutions-org/arlo -m arlo.bootstrap sync --trigger schedule` |
+| Kubernetes with `kubectl` access | the CronJob in [deploy/k8s/arlo-sync.yaml](deploy/k8s/arlo-sync.yaml) ([guide](deploy/k8s/README-sync.md)) |
+
+A missed scheduled run (the service was down) starts about two minutes after the service is back.
 
 ## Claude (MCP)
 
-The MCP server runs locally over stdio and calls the query service over HTTP (`ARLO_API_URL`, default
-`http://127.0.0.1:8080`), so it needs no database or LLM credentials. Reaching the query service (laptop, VPN) is
-the access control.
+The MCP server runs locally over stdio and calls the query service over HTTP (`ARLO_API_URL`), so it needs no
+database or LLM credentials of its own.
 
-**Claude Code:**
+**Claude Code**, Arlo on your laptop:
 
 ```bash
 claude mcp add arlo --env ARLO_API_URL=http://127.0.0.1:8080 -- /path/to/arlo/.venv/bin/arlo mcp
+```
+
+**Claude Code**, Arlo on the data platform: the platform checks a login on every request; `arlo mcp` logs in with
+the user you give it and renews the token when it expires.
+
+```bash
+claude mcp add arlo \
+  -e ARLO_API_URL=https://<platform>:8529/_service/uds/_db/arlo/arlo \
+  -e ARLO_API_USERNAME=<platform user> -e ARLO_API_PASSWORD=<password> \
+  -- /path/to/arlo/.venv/bin/arlo mcp
 ```
 
 **Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
@@ -106,7 +141,7 @@ Only sources in the registry are synced; each has an owner and a schedule. Types
 
 | Type | What | Change detection |
 |---|---|---|
-| `git` | Markdown in a repository, split into **sections** (path → product, version, category). `flavor: hugo` cleans Hugo shortcodes and expands reference tables (startup options, metrics, error codes, optimizer rules). | commits since the last sync (`git diff`), then content hash |
+| `git` | Markdown in a repository, split into **sections** (path → product, version, category). `flavor: hugo` cleans Hugo shortcodes and expands reference tables (startup options, metrics, error codes, optimizer rules). | commits since the last sync (`git diff`, including pages built from changed data files), then the change key |
 | `dropfolder` | PDFs, Word, Markdown, text, HTML in `data/dropbox/`; approved uploads land here | file size/time, then content hash |
 | `links` | URLs approved on the admin page (`data/curated_links.json`) | content hash |
 | `jira` | issues matching a JQL query, e.g. roadmap epics, with roadmap status and target release | `updated` |
@@ -114,14 +149,19 @@ Only sources in the registry are synced; each has an owner and a schedule. Types
 | `gdrive` | picked Drive files and folders only, never the whole drive (service account) | `modifiedTime` |
 | `web` | listed URLs or a sitemap filtered by prefix, only for content not available from source | content hash |
 
+A page only counts as changed when its **change key** changes: the content without its "Last updated" date and
+without tooling-only edits (code-fence labels, test markers, whitespace). That keeps date bumps and docs-build
+changes from triggering paid reloads.
+
 Every document has a stable identity: its system plus its native ID (`git:arangodb/docs-hugo:<path>`,
 `jira:KEY-1`, `confluence:<page id>`, `gdrive:<file id>`, `upload:<id>`, `url:<url>`). A new connector is a small
 class in `src/arlo/connectors/` that returns `Document`s; add it to `CONNECTORS`.
 
 The default registry loads docs.arango.ai from [arangodb/docs-hugo](https://github.com/arangodb/docs-hugo):
 ArangoDB 3.12 (stable), 4.x (in development: lifecycle *planned*), 3.11 and 3.10 (*deprecated*), the CDP docs,
-the ecosystem (drivers, SDKs, MCP server) and AMP. Each version's lifecycle comes from the repo's `versions.yaml`.
-Jira, Confluence, Drive and web examples are included but disabled until credentials and scope are agreed.
+the ecosystem (drivers, SDKs, MCP server) and AMP, plus a generated **versions page** (current ArangoDB and CDP
+releases). Each version's lifecycle comes from the repo's `versions.yaml`. Jira, Confluence, Drive and web
+examples are included but disabled until credentials and scope are agreed.
 
 ### Categories and strategies
 
@@ -129,7 +169,8 @@ Each product/version is an AutoGraph **category**, so a question about one versi
 version's partitions. Per category, `strategy` is `FullGraphRAG` (knowledge graph: an LLM reads every chunk) or
 `VectorRAG` (chunks and vectors only, cheap), and `entity_types` forces the ontology (the strategizer's own
 proposal is kept with `auto`). By default the stable release, CDP, ecosystem, internal and roadmap content get
-knowledge graphs; older and in-development versions get vectors.
+knowledge graphs; older and in-development versions get vectors. A partition too thin for a graph gets a
+VectorRAG override (`arlo_categories.<category>.partition_overrides`).
 
 ### Loading and updates
 
@@ -138,54 +179,70 @@ knowledge graphs; older and in-development versions get vectors.
 - **new category**: upload to the File Manager (scope `[arlokb, <category>]`, with `citable_url` and metadata),
   build the corpus graph, run the strategizer, apply the configured strategy and entity types, import;
 - **existing category**: AutoGraph **Incremental Graph Updates**: `insert` new documents, `update` changed ones
-  (their old chunks, entities and links are replaced), `delete` removed ones, then import only the new and
-  changed documents (`orchestrate` with `file_ids`).
+  in batches of 25 (their old chunks, entities and links are replaced), `delete` removed ones, then import only
+  the new and changed documents (`orchestrate` with `file_ids`).
 
-It is idempotent and resumable: each document goes `uploaded → inserted → loaded`. `arlo resume` finishes an
-import interrupted by a crash; `arlo recluster <partition>` rebuilds communities of a partition that changed a lot
-(the loader prints which). Every change is recorded in `arlo_changes`, every run in `arlo_sync_runs`.
+It is idempotent and resumable: each document goes `uploaded → inserted → loaded`. A failed update batch is marked
+for replacement on the next run. `arlo resume` finishes an import interrupted by a crash; `arlo recluster
+<partition>` rebuilds communities of a partition that changed a lot (the loader prints which). Every change is
+recorded in `arlo_changes`, every run in `arlo_sync_runs`.
 
 ### Answering
 
 For each question the query service:
 1. picks the version: the one named in the question (or the `version` parameter), else the **latest stable**;
    retrieval is limited to that version's partitions plus the unversioned ones (CDP, ecosystem, internal, roadmap);
-2. looks up the **feature timeline** for anything the question names (`FULLTEXT()`, `--query.max-runtime`,
-   `/_api/cursor`, metric names, quoted terms) and gives those facts to the model;
+2. adds **exact facts** from AQL queries on the timeline graph, which the model is told to answer from first:
+   - the timeline of anything the question names (`FULLTEXT()`, `--query.max-runtime`, `/_api/cursor`, metrics);
+   - the releases current at a date (*"in July 2024"*, *"current"*) and the release dates of named versions;
+   - the changes between two versions (*"between 3.11 and 3.12"*, *"3.10.3 and 3.12.14"*), counted by event and
+     capability, with the notable ones listed;
+   - the number and names of a product's current capabilities;
 3. asks the retriever (streaming), with instructions to state versions, label roadmap content as a plan with its
    date, and say what replaces removed features;
-4. returns the sources with their version, lifecycle and last-updated date (every document's text also starts with
-   a header carrying these, so the model sees them too).
+4. returns the sources with their version, lifecycle, last-updated date and a snippet of the cited passage.
 
-### Feature timeline
+### Feature timeline, releases and capabilities
 
-`arlo timeline` (also run by `arlo sync` for changed release notes):
+`arlo timeline` (also run by `arlo sync`):
 - **reference data**: every startup option and metric with `introducedIn` / `deprecatedIn` from the docs repo's
   data files; an option missing from the next version's reference is recorded as removed there;
-- **release notes**: an LLM reads each release-notes page once (re-read only when it changes) and lists what was
-  introduced, deprecated, removed or changed, and what replaces it.
+- **release notes** (ArangoDB and CDP): an LLM reads each release-notes page once (re-read only when its content
+  changes) and lists what was introduced, deprecated, removed or changed, and what replaces it. Facts dated to a
+  release line (*"removed in 3.12"*) are stored on its first release (3.12.0); the line node (3.12) stands for
+  all its releases;
+- **release dates**: from the CHANGELOG of every release branch of `arangodb/arangodb` and the CDP release notes;
+- **capabilities**: new features are assigned to a capability group by an LLM (`arlo capabilities` lists them).
 
-Graph `arlo_timeline`: `arlo_features --arlo_feature_events--> arlo_versions`, `arlo_features --arlo_feature_links
-(replaced_by)--> arlo_features`.
+```
+arlo_feature_groups --arlo_feature_group_members--> arlo_features --arlo_feature_events{event}--> arlo_versions
+                                                    arlo_features --arlo_feature_links{replaced_by}--> arlo_features
+arlo_versions {name, product, line, order, release_date, prerelease}
+```
 
-### Admin page (`/admin`)
+All in the named graph `arlo_timeline`, with vertex-centric indexes on the event edges.
 
-Status, **Sync now** (all sources or one; same code as `arlo sync`, with a live log), **Add document** (a link or a
-file upload, optionally replacing an earlier upload), the **review queue** (preview, near-duplicate warnings,
-approve/reject), the **source registry** (enable/disable), recent syncs and changes.
+### Web UI
 
-Links are fetched with Arlo's configured credentials for GitHub, Jira, Confluence and Drive. *v1 limitation:* the
-plan calls for each user's own OAuth access; that comes with single sign-on.
+| Page | |
+|---|---|
+| `/ask` | **Ask Arlo**: one question, the answer streamed on top, the facts used, the sources as search results with snippets; the question is in the URL (`?q=`) to share |
+| `/` | chat |
+| `/admin` | status, **Sync now** and the weekly schedule, **Add document** (a link or a file upload), the **review queue** (preview, near-duplicate warnings, approve/reject), the **source registry**, recent syncs and changes |
+
+Pages use relative paths, so they also work under the platform's service prefix. Links are fetched with Arlo's
+configured credentials for GitHub, Jira, Confluence and Drive. *Limitation:* the plan calls for each user's own
+OAuth access; that comes with single sign-on.
 
 ## Data and collections
 
 | Where | What |
 |---|---|
-| `data/corpus/` | one Markdown file per document + `manifest.json` (metadata, hash, sync cursors) |
-| `data/cache/git/` | partial clones of the git sources |
+| `data/corpus/` | one Markdown file per document + `manifest.json` (metadata, hash, change key, sync cursors) |
+| `data/cache/git/`, `data/cache/changelog/` | partial clones of the git sources; CHANGELOGs of ArangoDB release branches |
 | `data/dropbox/`, `data/uploads/`, `data/curated_links.json` | internal documents, pending uploads, approved links |
 | `data/sync_log.jsonl` | every sync, also when the platform is down |
-| database `arlo` | `arlokb_*`: AutoGraph's corpus and knowledge graph; `arlo_*`: loaded documents, categories, sync runs, changes, review queue, feature timeline |
+| database `arlo` | `arlokb_*`: AutoGraph's corpus and knowledge graph; `arlo_*`: loaded documents, categories, sync runs, changes, review queue, timeline, release history, capabilities; `arlo_corpus_files`: the corpus state (`arlo corpus-state`) |
 | `backups/` | `arlo backup` folders (git-ignored) |
 
 ### Backups
@@ -217,16 +274,22 @@ new platform also needs the project and services recreated around the restored c
 
 LLM calls go to OpenAI with your key, from inside the platform. The default corpus is ~6 M tokens; the
 FullGraphRAG categories (3.12, CDP, ecosystem) are ~2 M tokens that an LLM reads chunk by chunk, plus community
-reports. With `gpt-5.4-mini` that is several hours on the first load (the 10-K demo read 0.63 M tokens in ~47
-minutes). VectorRAG categories only cost embeddings. Later syncs process only changed documents. The timeline
-reads ~0.4 M tokens of release notes once. `arlo load --dry-run` shows the volume per category before you spend.
+reports. With `gpt-5.4-mini` that is several hours on the first load. VectorRAG categories only cost embeddings.
+Later syncs process only documents whose change key changed. The timeline reads ~0.4 M tokens of release notes
+once, then only changed pages; grouping new features into capabilities is a few thousand tokens per sync.
+`arlo load --dry-run` shows the volume per category before you spend.
 
 ## Security
 
-- Secrets only in `.env` (git-ignored; `.env.example` lists the names) or Kubernetes Secrets. The OpenAI key is
-  sent once to the platform's secret store and referred to by ID afterwards.
-- v1 has no login: the API binds to localhost (compose publishes on `127.0.0.1` only). Network access is the access
-  control. Admin authorization, single sign-on and a security review come before any wider rollout.
+- **Least privilege.** Arlo runs as its own database user (`arlo_user`, `arlo setup-user`) with read/write on the
+  Arlo database only and no access to `_system` or other databases. An administrator login (`ARANGO_ADMIN_*`) is
+  only used to create the database and that user, for `arlo teardown`, and to deploy to the Container Manager.
+- **Secrets** only in `.env` (git-ignored; `.env.example` lists the names), Kubernetes Secrets, or the
+  service's environment on the Container Manager. The OpenAI key is sent once to the platform's secret store and
+  referred to by ID afterwards.
+- **Access.** On a laptop the API binds to localhost (compose publishes on `127.0.0.1` only): network access is
+  the access control. On the data platform, the platform authenticates every request to the service. Admin
+  authorization within Arlo and single sign-on come before any wider rollout.
 - Internal documents are marked internal in answers and sources.
 
 ## Commands
@@ -236,10 +299,13 @@ arlo sync [--source NAME] [--full] [--no-load] [--no-timeline] [--no-smoke] [--m
 arlo collect [--source NAME] [--full]
 arlo load [--category C] [--dry-run] [--max-new N] [--no-smoke]
 arlo status | smoke | timeline [--full] | resume | deploy-retriever | recluster PARTITION...
+arlo capabilities [--product arangodb|cdp] [--json]
 arlo ask "QUESTION" [--version 3.11] [--mode unified|local|global] [--json]
 arlo serve [--host 127.0.0.1] [--port 8080]
 arlo mcp
-arlo backup [--out DIR] [--no-corpus]   # arangodump of the Arlo database to this machine
+arlo setup-user [--write-env] [--reset-password]   # Arlo's own database user (administrator login)
+arlo corpus-state status|save|restore              # the corpus state kept in the database
+arlo backup [--out DIR] [--no-corpus]              # arangodump of the Arlo database to this machine
 arlo teardown [--yes]       # removes the project, services, uploaded files, database and secret profile
 ```
 

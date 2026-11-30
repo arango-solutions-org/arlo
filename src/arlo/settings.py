@@ -120,6 +120,12 @@ class Settings:
     # The image sets "0 0 * * 6" (Saturday 00:00) for the platform's Container Manager.
     sync_schedule: str = ""
 
+    # An administrator login, only for what Arlo's own user may not do: creating the database
+    # and Arlo's user (`arlo setup-user`), `arlo teardown`, deploying to the Container Manager.
+    # Everything else runs as ARANGO_USERNAME (arlo_user: read/write on the Arlo database only).
+    admin_username: str = ""
+    admin_password: str = ""
+
     # Where `arlo backup` writes (a folder per backup)
     backup_dir: Path = REPO_ROOT / "backups"
 
@@ -177,6 +183,8 @@ def get_settings() -> Settings:
         arango_url=_in_container(normalise_arango_url(env("ARANGO_URL", ""))),
         arango_username=env("ARANGO_USERNAME", ""),
         arango_password=env("ARANGO_PASSWORD", ""),
+        admin_username=env("ARANGO_ADMIN_USERNAME", ""),
+        admin_password=env("ARANGO_ADMIN_PASSWORD", ""),
         verify_tls=_bool("ARANGO_VERIFY_TLS", True),
         db_name=env("ARLO_DB_NAME", "arlo"),
         project=env("ARLO_PROJECT", "arlokb"),

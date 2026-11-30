@@ -10,6 +10,7 @@ The `arlo` command.
     arlo capabilities [--product cdp] [--json]       the capability groups, their features and status
     arlo smoke                                       ask the known smoke-test questions
     arlo corpus-state status|save|restore            the corpus folder kept in the database
+    arlo setup-user [--write-env]                    create Arlo's own database user (administrator login)
     arlo serve [--host H] [--port P]                 query service + UI + admin page
     arlo mcp                                         MCP server (stdio) for Claude
     arlo recluster PARTITION...                      rebuild communities of partitions that changed a lot
@@ -22,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def _err(message: str) -> None:
@@ -222,6 +224,47 @@ def cmd_backup(args) -> int:
     return 0
 
 
+def cmd_setup_user(args) -> int:
+    """Create Arlo's own database user; with --write-env, switch .env to it (the old login becomes the admin login)."""
+    from .settings import get_settings
+    from .store import setup_user
+
+    settings = get_settings()
+    if not settings.admin_username and settings.arango_username == args.name:
+        _err(f"ARANGO_USERNAME is already {args.name!r}: set ARANGO_ADMIN_USERNAME / ARANGO_ADMIN_PASSWORD to manage it.")
+        return 1
+    result = setup_user(settings, args.name, reset_password=args.reset_password)
+    _err(f"user {result['user']!r}: read/write on database {result['database']!r} only")
+    if result["password"] is None:
+        _err("the user existed already; its password is unchanged (use --reset-password for a new one)")
+        return 0
+    if args.write_env:
+        env_file = Path(args.env_file)
+        admin = {"ARANGO_ADMIN_USERNAME": settings.admin_username or settings.arango_username,
+                 "ARANGO_ADMIN_PASSWORD": settings.admin_password or settings.arango_password}
+        _write_env(env_file, {"ARANGO_USERNAME": result["user"], "ARANGO_PASSWORD": result["password"]} | admin)
+        _err(f"{env_file}: ARANGO_USERNAME is now {result['user']!r}; the previous login is ARANGO_ADMIN_USERNAME")
+    else:
+        print(json.dumps(result, indent=1))  # the only time the password is shown
+    return 0
+
+
+def _write_env(path: Path, values: dict[str, str]) -> None:
+    """Set KEY=value lines in an env file, keeping everything else (comments, order)."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    done = set()
+    for i, line in enumerate(lines):
+        key = line.split("=", 1)[0].strip()
+        if key in values and not line.lstrip().startswith("#"):
+            lines[i] = f"{key}={values[key]}"
+            done.add(key)
+    lines += [f"{k}={v}" for k, v in values.items() if k not in done]
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
 def cmd_teardown(args) -> int:
     from .cdp import Platform
     from .settings import get_settings
@@ -237,7 +280,7 @@ def cmd_teardown(args) -> int:
             return 1
 
     def drop():
-        sys_db = system_db(settings)
+        sys_db = system_db(settings, admin=True)
         if sys_db.has_database(settings.db_name):
             sys_db.delete_database(settings.db_name)
 
@@ -292,6 +335,13 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_capabilities)
 
     sub.add_parser("smoke", help="run the smoke-test questions").set_defaults(fn=cmd_smoke)
+
+    p = sub.add_parser("setup-user", help="create Arlo's own database user (needs an administrator login)")
+    p.add_argument("--name", default="arlo_user")
+    p.add_argument("--write-env", action="store_true", help="switch .env to the new user; the old login becomes ARANGO_ADMIN_*")
+    p.add_argument("--env-file", default=".env")
+    p.add_argument("--reset-password", action="store_true", help="give an existing user a new password")
+    p.set_defaults(fn=cmd_setup_user)
 
     p = sub.add_parser("corpus-state", help="the corpus folder kept in the database (for ephemeral sync containers)")
     p.add_argument("action", choices=["status", "save", "restore"])

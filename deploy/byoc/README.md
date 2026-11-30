@@ -19,35 +19,42 @@ wherever they run.
 
 ## 1. Before the first deploy
 
-- **Code on `main`.** The weekly sync runs `main` from GitHub; it must contain this version.
-- **`GITHUB_TOKEN` in `.env`**: a fine-grained token with *Contents: read-only* on
-  `arango-solutions-org/arlo` (private).
-- **A registry the platform can pull from.** With a private registry the platform needs an
-  image pull secret in its Kubernetes namespace (`ARLO_IMAGE_PULL_SECRET`), which someone with
-  cluster access has to create. A public image needs none, but publishes Arlo's code
-  (no secrets are in the image).
-- **Recommended: a dedicated database user** instead of `root`, with read/write access to the
-  `arlo` database only, in `ARANGO_USERNAME` / `ARANGO_PASSWORD`. The service gets these
-  credentials as environment variables.
+- **Arlo's own database user.** With an administrator login in `.env`, run
+  `arlo setup-user --write-env`: it creates `arlo_user` (read/write on the `arlo` database only),
+  makes it `ARANGO_USERNAME` and moves the administrator login to `ARANGO_ADMIN_*`. The service
+  runs as `arlo_user`; the administrator login only deploys.
+- **The image.** GitHub Actions builds it on every push to `main`
+  ([.github/workflows/image.yml](../../.github/workflows/image.yml)) and publishes
+  `ghcr.io/arango-solutions-org/arlo:latest`. Make the package **public** once (repository →
+  Packages → arlo → Package settings → Change visibility) so the platform can pull it without a
+  pull secret. (A private image needs a pull secret in the platform's Kubernetes namespace,
+  `ARLO_IMAGE_PULL_SECRET`, which someone with cluster access has to create.)
+- **The code on `main`.** The weekly sync runs `main` from GitHub. While the repository is
+  private, add `GITHUB_TOKEN` (*Contents: read-only* on the repository) to `.env`; a public
+  repository needs none.
 
-## 2. Build and push the image
+## 2. The image
+
+Nothing to do after a push to `main`: check the **image** workflow run under the repository's
+**Actions** tab. To pin a deployment, use `ghcr.io/arango-solutions-org/arlo:sha-<commit>` or a
+`v*` release tag instead of `latest`. To build one yourself instead:
 
 ```bash
-REGISTRY=<registry>                       # e.g. ghcr.io/arango-solutions-org
-docker buildx build --platform linux/amd64,linux/arm64 -t $REGISTRY/arlo:1.1.0 --push .
+docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/arlo:1.1.0 --push .
+export ARLO_IMAGE=<registry>/arlo:1.1.0
 ```
 
 ## 3. Deploy
 
 ```bash
-export ARLO_IMAGE=$REGISTRY/arlo:1.1.0
 deploy/byoc/deploy.sh --dry-run           # the request, secrets masked; sends nothing
 deploy/byoc/deploy.sh                     # deploy
 deploy/byoc/deploy.sh --list              # what is deployed
 ```
 
-The script logs in to the platform with `ARANGO_USERNAME` / `ARANGO_PASSWORD` from `.env`
-and calls `POST /_platform/acp/v1/uds` (`ai-developer` role if RBAC is on). It passes Arlo's
+The script logs in to the platform as `ARANGO_ADMIN_USERNAME` (`ai-developer` role if RBAC is
+on) and calls `POST /_platform/acp/v1/uds`; it refuses to give the service the administrator or
+`root` login. It passes Arlo's
 settings and secrets as the service's environment variables. The platform's Secrets Manager
 would be the better home for them, but its interface for services is not documented yet.
 
@@ -62,7 +69,7 @@ would be the better home for them, but its interface for services is not documen
 
 The MCP server runs on your laptop (`arlo mcp`, from a checkout of this repository) and calls
 the service over HTTPS. The platform checks a login on every request; `arlo mcp` logs in with
-the user and password you give it and renews the token when it expires.
+the user and password you give it (for example `arlo_user`) and renews the token when it expires.
 
 ```bash
 claude mcp add arlo \

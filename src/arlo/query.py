@@ -225,7 +225,10 @@ class QueryService:
         if facts:
             text += ("\n\nFacts from Arlo's feature timeline, release history and capability graph (built from release notes, "
                      "reference data and CHANGELOGs; authoritative for release dates, counts, and which version added, "
-                     "deprecated or removed something):\n")
+                     "deprecated or removed something). Answer from these facts first and state them exactly (an exact "
+                     "release such as 3.12.1 with its date, not only its release line); the documents add detail. When "
+                     "the documents are less specific or disagree, the facts win. Cite them as \"Arlo release history\" "
+                     "or \"Arlo feature timeline\":\n")
             text += "\n".join(f"- {f}" for f in facts)
         if extra:
             text += "\n\n" + extra

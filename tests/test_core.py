@@ -603,3 +603,14 @@ def test_snippet_drops_header_and_markdown():
             "- The **vector index** finds [similar](https://x) documents with `APPROX_NEAR_COSINE()`.")
     assert snippet(text) == "Usage The vector index finds similar documents with APPROX_NEAR_COSINE() ."
     assert snippet("word " * 200).endswith(" …")
+
+
+def test_write_env_keeps_other_lines(tmp_path):
+    from arlo.cli import _write_env
+
+    env = tmp_path / ".env"
+    env.write_text("# comment\nARANGO_URL=https://x:8529   # note\nARANGO_USERNAME=root\nARANGO_PASSWORD=old\n")
+    _write_env(env, {"ARANGO_USERNAME": "arlo_user", "ARANGO_PASSWORD": "new", "ARANGO_ADMIN_USERNAME": "root"})
+    assert env.read_text() == ("# comment\nARANGO_URL=https://x:8529   # note\nARANGO_USERNAME=arlo_user\n"
+                               "ARANGO_PASSWORD=new\nARANGO_ADMIN_USERNAME=root\n")
+    assert oct(env.stat().st_mode)[-3:] == "600"

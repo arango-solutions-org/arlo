@@ -61,8 +61,8 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: sync
-              image: <REGISTRY>/arlo:1.1.0
-              imagePullPolicy: IfNotPresent
+              image: ghcr.io/arango-solutions-org/arlo:latest   # built by .github/workflows/image.yml
+              imagePullPolicy: Always
               command: ["python", "-m", "arlo.bootstrap"]
               args: ["sync", "--trigger", "schedule"]
               envFrom:
