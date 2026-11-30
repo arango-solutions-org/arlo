@@ -45,7 +45,7 @@ def normalise_arango_url(url: str) -> str:
     """
     from urllib.parse import urlsplit
 
-    url = url.strip().rstrip("/")
+    url = url.split(" #")[0].strip().rstrip("/")  # an inline comment some env-file readers keep
     if not url:
         return url
     parts = urlsplit(url)

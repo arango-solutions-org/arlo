@@ -18,7 +18,6 @@ import os
 import subprocess
 import sys
 import tomllib
-from importlib import metadata
 from pathlib import Path
 
 WORK = Path(os.environ.get("ARLO_CODE_DIR", "/tmp/arlo-src"))
@@ -42,12 +41,11 @@ def _requirements(pyproject: Path) -> set[str]:
 
 
 def _image_requirements() -> set[str]:
-    try:
-        requires = metadata.requires("arlo") or []
-    except metadata.PackageNotFoundError:
-        return set()
-    # "pkg>=1; extra == 'gdrive'" -> "pkg>=1"
-    return {r.split(";")[0].replace(" ", "") for r in requires}
+    """The dependencies the image was built with (its pyproject.toml, copied to /app)."""
+    for candidate in (Path("/app/pyproject.toml"), Path(__file__).resolve().parents[2] / "pyproject.toml"):
+        if candidate.is_file():
+            return _requirements(candidate)
+    return set()
 
 
 def fetch() -> dict[str, str] | None:
