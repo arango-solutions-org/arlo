@@ -1,0 +1,32 @@
+# Deletes versions of the arlo container image (ghcr.io/<owner>/arlo), run by hand:
+#   gh workflow run image-cleanup -f version_ids="123,456"
+# Version IDs: gh api /orgs/<owner>/packages/container/arlo/versions --jq '.[] | "\(.id) \(.metadata.container.tags)"'
+# A multi-arch image is several versions: the tagged index plus untagged per-architecture
+# images and attestations created in the same second or two; delete them together.
+# The workflow's own token can do this because this repository's workflow published the package.
+name: image-cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_ids:
+        description: "Comma-separated package version IDs to delete"
+        required: true
+
+permissions:
+  packages: write
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          IDS: ${{ inputs.version_ids }}
+        run: |
+          for id in ${IDS//,/ }; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "not a version id: $id"; exit 1; }
+            gh api -X DELETE "/orgs/$OWNER/packages/container/arlo/versions/$id" && echo "deleted $id"
+          done
