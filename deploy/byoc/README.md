@@ -12,10 +12,27 @@ Arlo runs as one long-lived service of the platform, registered as an App:
 | Claude Code (MCP) | `arlo mcp` on your laptop, pointed at the service (below) |
 
 No volume, no Kubernetes access: the corpus state lives in the `arlo` database, and each
-weekly sync runs the latest code from GitHub (`main`), falling back to the image's code.
+weekly sync runs the latest code from GitHub (`main`), falling back to the deployed code.
 A sync missed while the service was down (an upgrade, a restart) runs ~2 minutes after it
 comes back. A database lock keeps a sync from overlapping another one or an `arlo load`,
 wherever they run.
+
+## Two ways to deploy
+
+The Container Manager documents two kinds of service; `deploy.sh` does both.
+
+| | Code upload (default) | Container image (`ARLO_IMAGE=...`) |
+|---|---|---|
+| What runs | Arlo's code on the platform's Python runtime (`py12base`) | `ghcr.io/arango-solutions-org/arlo` (built by GitHub Actions) |
+| Built by | `deploy/byoc/package.sh` (Docker, locally) | `.github/workflows/image.yml` on every push to `main` |
+| Settings | bundled in the package as `.env` | the deploy request's `env` |
+| Works where | every platform version | platforms that accept `image_url` |
+
+Some platform versions reject image deployments ("The 'image_url' parameter must not be set for
+'arango-user-defined' installations") and, for code uploads, do not pass the deploy request's
+`env` to the service. Hence the code upload is the default and carries its settings inside the
+package: **the package (`dist/arlo-platform.tar.gz`, mode 600, git-ignored) holds secrets** —
+the platform keeps it in its File Manager.
 
 ## 1. Before the first deploy
 
@@ -23,49 +40,31 @@ wherever they run.
   `arlo setup-user --write-env`: it creates `arlo_user` (read/write on the `arlo` database only),
   makes it `ARANGO_USERNAME` and moves the administrator login to `ARANGO_ADMIN_*`. The service
   runs as `arlo_user`; the administrator login only deploys.
-- **The image.** GitHub Actions builds it on every push to `main`
-  ([.github/workflows/image.yml](../../.github/workflows/image.yml)) and publishes
-  `ghcr.io/arango-solutions-org/arlo:latest`. Make the package **public** once (repository →
-  Packages → arlo → Package settings → Change visibility) so the platform can pull it without a
-  pull secret. (A private image needs a pull secret in the platform's Kubernetes namespace,
-  `ARLO_IMAGE_PULL_SECRET`, which someone with cluster access has to create.)
-- **The code on `main`.** The weekly sync runs `main` from GitHub. While the repository is
-  private, add `GITHUB_TOKEN` (*Contents: read-only* on the repository) to `.env`; a public
-  repository needs none.
+- **Docker** on the machine that deploys (it builds the package inside the platform's base image,
+  `arangodb/py12base`, for `linux/amd64`; set `ARLO_PLATFORM_ARCH=linux/arm64` for an ARM cluster).
 
-## 2. The image
-
-Nothing to do after a push to `main`: check the **image** workflow run under the repository's
-**Actions** tab. To pin a deployment, use `ghcr.io/arango-solutions-org/arlo:sha-<commit>` or a
-`v*` release tag instead of `latest`. To build one yourself instead:
+## 2. Deploy
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/arlo:1.1.0 --push .
-export ARLO_IMAGE=<registry>/arlo:1.1.0
-```
-
-## 3. Deploy
-
-```bash
-deploy/byoc/deploy.sh --dry-run           # the request, secrets masked; sends nothing
-deploy/byoc/deploy.sh                     # deploy
+deploy/byoc/deploy.sh --dry-run           # the request and the bundled settings, secrets masked
+deploy/byoc/deploy.sh                     # package, upload, replace the running instance, deploy
 deploy/byoc/deploy.sh --list              # what is deployed
 ```
 
 The script logs in to the platform as `ARANGO_ADMIN_USERNAME` (`ai-developer` role if RBAC is
-on) and calls `POST /_platform/acp/v1/uds`; it refuses to give the service the administrator or
-`root` login. It passes Arlo's
-settings and secrets as the service's environment variables. The platform's Secrets Manager
-would be the better home for them, but its interface for services is not documented yet.
+on); it refuses to give the service the administrator or `root` login. There is no update call:
+a redeploy uploads a new package version, removes the running instance and deploys the new one
+(retrying while the old one's resources are still being removed). `DEPLOYED` means the pod
+started; the first page answers about a minute later.
 
-## 4. Check it
+## 3. Check it
 
 1. Open `.../_service/uds/_db/arlo/arlo/ask` (or **Apps → Arlo**) and ask a question.
 2. On the admin page, next to **Sync now**: `Scheduled: 0 0 * * 6 (UTC), next <Saturday>`.
 3. After the first Saturday: **Recent runs** on the admin page lists a run with trigger
    `schedule`; its log is in the service's log as lines starting with `sync |`.
 
-## 5. Claude Code (MCP)
+## 4. Claude Code (MCP)
 
 The MCP server runs on your laptop (`arlo mcp`, from a checkout of this repository) and calls
 the service over HTTPS. The platform checks a login on every request; `arlo mcp` logs in with
@@ -85,6 +84,6 @@ Add `-e ARLO_API_VERIFY_TLS=false` only for a platform with a self-signed certif
 | To | Do |
 |---|---|
 | update the code the sync runs | push to `main` (or set `ARLO_CODE_REF` to a tag when deploying) |
-| update the service itself (UI, API, scheduler) | build a new image tag and deploy it |
-| stop the weekly sync, keep the UI | deploy with `ARLO_SYNC_SCHEDULE=""` |
+| update the service itself (UI, API, scheduler, answers) | `deploy/byoc/deploy.sh` again |
+| stop the weekly sync, keep the UI | `ARLO_SYNC_SCHEDULE="" deploy/byoc/deploy.sh` |
 | run a sync now | admin page → **Sync now** |
