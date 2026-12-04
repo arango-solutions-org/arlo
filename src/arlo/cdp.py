@@ -499,6 +499,153 @@ class Platform:
             self.log(f"   . recluster {partition}: {outcome[partition]}")
         return outcome
 
+    def flagged_partitions(self, db) -> list[str]:
+        """Partitions AutoGraph flags as changed enough to need new communities (needs_reclustering)."""
+        rags = self.collection("rags")
+        if not db.has_collection(rags):
+            return []
+        return list(db.aql.execute(
+            f"FOR r IN {rags} FILTER r.needs_reclustering == true AND r.rag_partition_id != null "
+            "SORT r.rag_partition_id RETURN r.rag_partition_id"
+        ))
+
+    def recluster_and_wait(self, db, partition_ids: list[str], per_partition_hours: float = 3) -> dict[str, str]:
+        """
+        Recluster one partition at a time and wait for each to finish (its needs_reclustering
+        flag cleared or last_reclustered_at changed) before asking for the next.
+        Returns {partition: "done" | "timed out" | error}; a failure does not stop the rest.
+        """
+        rags = self.collection("rags")
+        query = f"FOR r IN {rags} FILTER r.rag_partition_id == @p RETURN [r.needs_reclustering, r.last_reclustered_at]"
+        state = lambda pid: next(db.aql.execute(query, bind_vars={"p": pid}), [None, None])  # noqa: E731
+        outcome = {}
+        for i, partition in enumerate(partition_ids, 1):
+            started = time.monotonic()
+            _, before = state(partition)
+            self.log(f"== {i}/{len(partition_ids)} {partition}")
+            try:
+                sent = self.recluster([partition])[partition]
+            except Exception as exc:  # noqa: BLE001 - keep going with the others
+                sent = f"{type(exc).__name__}: {exc}"
+            if sent != "accepted":
+                outcome[partition] = sent
+                self.log(f"   ! {partition}: {sent}")
+                continue
+            outcome[partition] = "timed out"
+            while time.monotonic() - started < per_partition_hours * 3600:
+                time.sleep(60)
+                try:
+                    flagged, last = state(partition)
+                except Exception:  # noqa: BLE001 - the server can stall for a moment
+                    continue
+                if not flagged or (last and last != before):
+                    outcome[partition] = "done"
+                    break
+            self.log(f"   + {partition}: {outcome[partition]} after {int((time.monotonic() - started) / 60)} min")
+        return outcome
+
+    # ------------------------------------------------------------------ "out of date"
+    KG_COLLECTIONS = ("Relations", "Communities", "Entities", "Chunks", "Documents")  # edges first
+
+    def overview(self) -> dict:
+        """AutoGraph's project overview: the cards the platform UI shows (staleness computed at read time)."""
+        return self.comm.send_request("get", f"{self.autograph_path}/v1/projects/{self.project_name}/overview")
+
+    def kg_orphans(self, db) -> dict[str, dict[str, int]]:
+        """
+        {collection: {partition: count}} of knowledge-graph records in partitions that no
+        strategy (`rags` node) has any more. AutoGraph compares the knowledge graph's
+        partitions with the strategies' and calls the graph "out of date" (stale) while any
+        such partition is left, though nothing is waiting to import. They are left behind
+        by reclusters and partition removals (seen 2026-12-03: 214 communities and 137
+        relations of 11 old partitions); no retrieval reaches them.
+        """
+        rags = self.collection("rags")
+        if not db.has_collection(rags):
+            return {}
+        partitions = list(db.aql.execute(f"FOR r IN {rags} RETURN r.rag_partition_id"))
+        found: dict[str, dict[str, int]] = {}
+        for suffix in self.KG_COLLECTIONS:
+            name = self.collection(suffix)
+            if not db.has_collection(name):
+                continue
+            rows = db.aql.execute(
+                f"FOR d IN {name} FILTER d.partition_id NOT IN @p COLLECT p = d.partition_id WITH COUNT INTO n RETURN [p, n]",
+                bind_vars={"p": partitions},
+            )
+            counts = {p: n for p, n in rows}
+            if counts:
+                found[name] = counts
+        return found
+
+    def mark_updated(self, db, backup_dir: Path | None = None) -> bool:
+        """
+        Clear AutoGraph's "out of date" (stale) knowledge graph flag where nothing real is
+        pending, without importing anything (no tokens):
+        - removes knowledge-graph records of partitions that no strategy has (see kg_orphans),
+          after saving them to backup_dir as JSON;
+        - "imports" a category the overview lists as new when all its partitions are already
+          in the graph (AutoGraph answers "nothing to do" and the flag clears).
+        Real pending work (a partition never imported) is reported and left to `arlo load`.
+        Returns True when the overview shows neither the knowledge graph nor the strategies stale.
+        """
+        orchestration = self._importer_orchestration()
+        if orchestration.get("status") in ("running", "pending"):
+            self.log("   ! an import is running; not marking the knowledge graph updated now")
+            return False
+        before = self.overview()
+        kg, strategies = before.get("knowledgeGraph") or {}, before.get("strategies") or {}
+        if not kg.get("stale") and not strategies.get("stale"):
+            self.log("   . knowledge graph and strategies are up to date")
+            return True
+
+        orphans = self.kg_orphans(db)
+        if orphans:
+            from datetime import UTC, datetime
+
+            folder = Path(backup_dir or self.settings.backup_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"kg-orphans-{datetime.now(UTC):%Y%m%d-%H%M%S}.json"
+            records = {
+                name: list(db.aql.execute(f"FOR d IN {name} FILTER d.partition_id IN @p RETURN d",
+                                          bind_vars={"p": list(counts)}))
+                for name, counts in orphans.items()
+            }
+            path.write_text(json.dumps(records, default=str), encoding="utf-8")
+            partitions = sorted({p for counts in orphans.values() for p in counts})
+            for name, counts in orphans.items():
+                db.aql.execute(f"FOR d IN {name} FILTER d.partition_id IN @p REMOVE d IN {name}",
+                               bind_vars={"p": list(counts)})
+            self.log(f"   . removed {sum(len(v) for v in records.values())} knowledge-graph records of "
+                     f"{len(partitions)} partitions no strategy has any more ({', '.join(partitions[:6])}"
+                     f"{' ...' if len(partitions) > 6 else ''}); saved to {path}")
+
+        new = kg.get("newCategories") or []
+        if new:
+            imported = set(db.aql.execute(
+                f"FOR d IN {self.collection('Documents')} COLLECT p = d.partition_id RETURN p"))
+            by_category = self.partitions_by_category(db)
+            ready = [c for c in new if by_category.get(c) and set(by_category[c]) <= imported]
+            pending = [c for c in new if c not in ready]
+            if ready:
+                status = self.orchestrate_categories(ready)
+                self.log(f"   . categories already in the graph, recorded as built: {', '.join(ready)} "
+                         f"({get_field(status, 'status', '')})")
+            if pending:
+                self.log(f"   ! not imported yet (run `arlo load`): {', '.join(pending)}")
+
+        after = self.overview()
+        kg, strategies = after.get("knowledgeGraph") or {}, after.get("strategies") or {}
+        if not kg.get("stale") and not strategies.get("stale"):
+            self.log("   + knowledge graph marked up to date")
+            return True
+        if kg.get("stale"):
+            self.log(f"   ! knowledge graph still out of date (new categories: {kg.get('newCategories') or '-'})")
+        if strategies.get("stale"):
+            self.log(f"   ! strategies out of date (categories without strategies: "
+                     f"{strategies.get('categoriesWithoutStrategies') or '-'})")
+        return False
+
     # ------------------------------------------------------------------ partitions
     def partitions_by_category(self, db) -> dict[str, list[str]]:
         rags = self.collection("rags")

@@ -30,7 +30,8 @@ class AtlassianClient:
         return response.json()
 
     # ------------------------------------------------------------------ Jira
-    JIRA_FIELDS = "summary,status,fixVersions,updated,labels,issuetype,priority,description,duedate"
+    JIRA_FIELDS = ("summary,status,fixVersions,updated,labels,issuetype,priority,description,duedate,"
+                   "project,assignee,reporter,created,resolutiondate")
 
     def jira_search(self, jql: str, fields: str = "updated") -> list[dict]:
         """All issues matching the JQL (enhanced search, paged by token)."""

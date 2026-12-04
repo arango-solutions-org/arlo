@@ -4,8 +4,7 @@ Arlo runs as one long-lived service of the platform, registered as an App:
 
 | | |
 |---|---|
-| Ask Arlo (search-style) | `https://<platform>:8529/_service/uds/_db/arlo/arlo/ask` |
-| Chat | `https://<platform>:8529/_service/uds/_db/arlo/arlo/` |
+| Ask Arlo | `https://<platform>:8529/_service/uds/_db/arlo/arlo/` |
 | Admin (sources, sync, review) | `https://<platform>:8529/_service/uds/_db/arlo/arlo/admin` |
 | Apps catalog | **Applications → All apps → Arlo** |
 | Weekly sync | inside the service, Saturday 00:00 UTC (`ARLO_SYNC_SCHEDULE`) |
@@ -59,10 +58,25 @@ started; the first page answers about a minute later.
 
 ## 3. Check it
 
-1. Open `.../_service/uds/_db/arlo/arlo/ask` (or **Apps → Arlo**) and ask a question.
+1. Open `.../_service/uds/_db/arlo/arlo/` (or **Apps → Arlo**) and ask a question.
 2. On the admin page, next to **Sync now**: `Scheduled: 0 0 * * 6 (UTC), next <Saturday>`.
 3. After the first Saturday: **Recent runs** on the admin page lists a run with trigger
    `schedule`; its log is in the service's log as lines starting with `sync |`.
+
+### Sign-in page
+
+The platform gateway answers `{"message":"Unauthorized"}` for Arlo's route until the browser has a
+platform login, and Arlo cannot change that: the request never reaches it. So Arlo has its own
+sign-in page, a small Foxx service in the Arlo database that ArangoDB serves without a login:
+
+```bash
+deploy/login/install.sh            # once, and after changing deploy/login/ (--remove to uninstall)
+```
+
+Share **`https://<platform>:8529/_db/arlo/arlo/`** as Arlo's link. It signs in with the platform's
+own `POST /_login` (the same session cookie the platform UI uses) and opens Arlo, or opens Arlo
+directly if the browser is already signed in. The session lasts an hour; after that Arlo's pages
+send people back to the sign-in page, which returns them to the page (and question) they were on.
 
 ## 4. Claude Code (MCP)
 

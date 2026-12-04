@@ -20,6 +20,8 @@
 #   ARLO_IMAGE                     deploy this container image instead of uploading code
 #   ARLO_PLATFORM_ARCH=linux/amd64 the platform's CPU architecture, for the code package
 #   GITHUB_TOKEN                   only while the arlo repository is private (read access to it)
+#   ATLASSIAN_BASE_URL, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN   for Jira / Confluence sources and live Jira (jira-live)
+#   ATLASSIAN_MCP_TOKEN            a scoped Atlassian API token, for the atlassian-rovo-mcp live source
 #   ARLO_SERVICE_NAME=arlo         route: /_service/uds/_db/<ARLO_DB_NAME>/<ARLO_SERVICE_NAME>/
 #   ARLO_SERVICE_ARANGO_URL        the database URL as the service sees it (default: ARANGO_URL)
 #   ARLO_IMAGE_PULL_SECRET         Kubernetes secret for a private registry
@@ -96,6 +98,9 @@ env = {
 }
 if e.get("GITHUB_TOKEN"):  # only needed while the repository is private
     env["GITHUB_TOKEN"] = e["GITHUB_TOKEN"]
+for key in ("ATLASSIAN_BASE_URL", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN", "ATLASSIAN_MCP_TOKEN"):  # Jira / Confluence, Atlassian MCP
+    if e.get(key):
+        env[key] = e[key].split(" #")[0].strip()
 if e.get("ARLO_IMAGE_PULL_SECRET"):
     env["imagePullSecrets"] = [e["ARLO_IMAGE_PULL_SECRET"]]
 if e["MODE"] == "--dry-run":
@@ -119,7 +124,7 @@ if [[ "$MODE" == "--dry-run" ]]; then
   echo "POST $PLATFORM/_platform/acp/v1/uds"
   echo "$PAYLOAD"
   echo
-  echo "Arlo would be at:  $ROUTE/       (Ask Arlo: $ROUTE/ask, admin: $ROUTE/admin)"
+  echo "Arlo would be at:  $ROUTE/       (Ask Arlo; admin: $ROUTE/admin)"
   exit 0
 fi
 
@@ -164,7 +169,7 @@ for attempt in 1 2 3 4 5 6 7 8; do
   sleep 15
 done
 echo
-echo "Arlo:      $ROUTE/"
-echo "Ask Arlo:  $ROUTE/ask"
+echo "Ask Arlo:  $ROUTE/"
+echo "Sign in:   $PLATFORM/_db/$DB/arlo/   (deploy/login/install.sh, once)"
 echo "Admin:     $ROUTE/admin"
 echo "Also in the platform's Apps catalog as 'Arlo'."

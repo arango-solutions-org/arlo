@@ -112,6 +112,12 @@ class Settings:
     # local scored best on the smoke and spot-check questions (2026-11-17); unified is ~3x faster.
     query_mode: str = "local"
 
+    # How a question is understood before searching (intent, product, version scope; understand.py):
+    # "decisions" = OpenAI's Decisions API (choice questions, ~1 s, ~$0.00003 a question), falling
+    # back to the rules when it fails; "rules" = text patterns only (no model call).
+    understanding: str = "decisions"
+    decision_model: str = "gpt-6-luna"
+
     # Keep the corpus folder (manifest, page files) in the database too, so a sync in an
     # ephemeral container restores it first and saves it after collecting (state.py).
     corpus_in_db: bool = True
@@ -203,6 +209,8 @@ def get_settings() -> Settings:
         google_service_account_file=env("GOOGLE_SERVICE_ACCOUNT_FILE", ""),
         backup_dir=_path("ARLO_BACKUP_DIR", REPO_ROOT / "backups"),
         query_mode=env("ARLO_QUERY_MODE", "local") or "local",
+        understanding=(env("ARLO_UNDERSTANDING", "decisions") or "decisions").lower(),
+        decision_model=env("ARLO_DECISION_MODEL", "gpt-6-luna") or "gpt-6-luna",
         corpus_in_db=_bool("ARLO_CORPUS_IN_DB", True),
         sync_schedule=env("ARLO_SYNC_SCHEDULE", ""),
     )

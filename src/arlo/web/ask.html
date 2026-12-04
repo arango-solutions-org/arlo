@@ -13,10 +13,11 @@
   .ask-top a { color: var(--muted); text-decoration: none; }
   .ask-top a:hover { color: var(--text); }
 
-  .landing { display: flex; flex-direction: column; align-items: center; padding: 14vh 16px 0; }
-  .wordmark { font-size: 56px; font-weight: 700; letter-spacing: -1.5px; margin: 0; }
+  .landing { display: flex; flex-direction: column; align-items: center; padding: 14vh 16px 0; transition: padding .2s; }
+  body.answered .landing { padding-top: 2vh; }
+  .wordmark { font-size: 56px; font-weight: 700; letter-spacing: -1.5px; margin: 0 0 28px; cursor: pointer; transition: font-size .2s; }
+  body.answered .wordmark { font-size: 34px; margin-bottom: 16px; }
   .wordmark span { color: var(--accent); }
-  .tagline { color: var(--muted); margin: 4px 0 28px; text-align: center; }
 
   .searchbar { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 680px;
     background: var(--panel); border: 1px solid var(--border); border-radius: 28px; padding: 6px 8px 6px 20px;
@@ -29,16 +30,31 @@
     font: inherit; font-weight: 600; cursor: pointer; }
   .searchbar button:disabled { opacity: .6; cursor: default; }
 
-  .examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 720px; margin-top: 22px; }
-  .examples button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 16px;
-    padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
-  .examples button:hover { border-color: var(--accent); }
+  .tools { display: flex; justify-content: center; gap: 12px; margin-top: 20px; }
+  .pop-wrap { position: relative; }
+  .tool { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 8px;
+    padding: 8px 16px; font: inherit; font-size: 14px; cursor: pointer; }
+  .tool:hover, .tool[aria-expanded="true"] { border-color: var(--accent); }
+  .pop { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 10;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.16);
+    padding: 8px; width: max-content; max-width: min(560px, calc(100vw - 32px)); }
+  .pop[hidden] { display: none; }
+  .pop .q { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text);
+    font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 8px; cursor: pointer; }
+  .pop .q:hover, .pop .q:focus { background: var(--chip); outline: 0; }
+  .pop table { border-collapse: collapse; font-size: 13.5px; }
+  .pop th, .pop td { padding: 6px 12px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .pop th { color: var(--muted); font-weight: 600; font-size: 12.5px; }
+  .pop td.n, .pop th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .pop tr:last-child td { border-bottom: 0; }
+  .pop .note { color: var(--muted); font-size: 12.5px; padding: 8px 12px 4px; }
+  #data-pop { max-height: min(640px, calc(100vh - 120px)); overflow-y: auto; }
+  #tools td:nth-child(2) { white-space: normal; min-width: 220px; }
+  .pop .pop-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 10px 12px 4px; }
+  .pop .pop-title ~ .pop-title { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 12px; }
 
-  .results-head { display: flex; align-items: center; gap: 20px; padding: 8px 20px 14px; border-bottom: 1px solid var(--border); }
-  .results-head .wordmark { font-size: 26px; letter-spacing: -.5px; cursor: pointer; }
-  .results-head .searchbar { max-width: 720px; box-shadow: none; }
-  .results { max-width: 760px; padding: 18px 20px 60px; margin-left: 126px; }
-  @media (max-width: 900px) { .results { margin-left: 0; } .results-head { flex-wrap: wrap; } }
+  .results { width: 100%; max-width: 720px; padding: 26px 0 60px; }
+  .results[hidden] { display: none; }
 
   .overview { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; margin-bottom: 22px; }
   .overview h2 { font-size: 14px; font-weight: 600; color: var(--muted); margin: 0 0 8px; display: flex; gap: 8px; align-items: center; }
@@ -60,38 +76,44 @@
   .error { color: var(--bad); }
   .cursor::after { content: "▍"; animation: blink 1s steps(2) infinite; color: var(--muted); }
   @keyframes blink { 50% { opacity: 0; } }
+  @media (max-width: 600px) { .wordmark { font-size: 42px; } .pop { left: 0; transform: none; } .tools .pop-wrap:last-child .pop { left: auto; right: 0; } }
 </style>
 </head>
 <body>
-<nav class="ask-top"><a href="./">Chat</a><a href="admin">Admin</a><a href="api/docs">API</a></nav>
+<nav class="ask-top"><a href="admin">Admin</a><a href="api/docs">API</a></nav>
 
-<section class="landing" id="landing">
-  <h1 class="wordmark">Ask <span>Arlo</span></h1>
-  <p class="tagline">ArangoDB and the Arango Contextual Data Platform: answers from the docs, release notes and roadmap, with sources.</p>
-  <form class="searchbar" id="form-landing">
-    <input id="q-landing" type="search" autocomplete="off" placeholder="Ask a question, e.g. what changed between 3.11 and 3.12?" autofocus>
-    <select class="version" title="Version"><option value="">Latest stable</option></select>
+<main class="landing">
+  <h1 class="wordmark" id="home" title="New question">Ask <span>Arlo</span></h1>
+  <form class="searchbar" id="form">
+    <input id="q" type="search" autocomplete="off" placeholder="Ask about ArangoDB or Arango CDP" aria-label="Question" autofocus>
+    <select class="version" id="version" title="Version"><option value="">Latest stable</option></select>
     <button type="submit">Ask</button>
   </form>
-  <div class="examples">
-    <button>What is the current stable release of ArangoDB?</button>
-    <button>What changed between 3.11 and 3.12?</button>
-    <button>How many capabilities does Arango CDP have?</button>
-    <button>Does FULLTEXT() still work in 3.12? What should I use instead?</button>
-    <button>How does AutoGraph build a knowledge graph?</button>
+  <div class="tools">
+    <div class="pop-wrap">
+      <button type="button" class="tool" id="samples-btn" aria-expanded="false" aria-controls="samples">Sample questions</button>
+      <div class="pop" id="samples" hidden>
+        <button type="button" class="q">What are computed values in ArangoDB 3.10 and how do I define one?</button>
+        <button type="button" class="q">How does AutoGraph turn documents into a knowledge graph?</button>
+        <button type="button" class="q">What is the difference between a SmartGraph and an EnterpriseGraph?</button>
+        <button type="button" class="q">What is the current stable release of ArangoDB?</button>
+        <button type="button" class="q">What changed between 3.11 and 3.12?</button>
+        <button type="button" class="q">How many capabilities does Arango CDP have?</button>
+        <button type="button" class="q">Does FULLTEXT() still work in 3.12? What should I use instead?</button>
+      </div>
+    </div>
+    <div class="pop-wrap">
+      <button type="button" class="tool" id="data-btn" aria-expanded="false" aria-controls="data-pop">Data loaded</button>
+      <div class="pop" id="data-pop" hidden>
+        <div class="pop-title">Loaded data</div>
+        <div id="data"><div class="note">Loading…</div></div>
+        <div class="pop-title">MCP tools</div>
+        <div id="tools"><div class="note">Loading…</div></div>
+      </div>
+    </div>
   </div>
-</section>
 
-<section id="results-view" hidden>
-  <div class="results-head">
-    <div class="wordmark" id="home" title="New question">Ask <span>Arlo</span></div>
-    <form class="searchbar" id="form-results">
-      <input id="q-results" type="search" autocomplete="off">
-      <select class="version" title="Version"><option value="">Latest stable</option></select>
-      <button type="submit">Ask</button>
-    </form>
-  </div>
-  <div class="results">
+  <section class="results" id="results" hidden>
     <div class="overview">
       <h2>Arlo's answer <span id="answer-state" class="muted"></span></h2>
       <div class="answer" id="answer"></div>
@@ -100,16 +122,22 @@
     </div>
     <div class="section-label" id="sources-label"></div>
     <div id="sources"></div>
-  </div>
-</section>
+  </section>
+</main>
 
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
 const md = t => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(t || "")) : `<p>${esc(t)}</p>`;
 let busy = false;
+// On the platform, a 401 means the platform session has expired (the gateway, not Arlo, answers it):
+// sign in again on Arlo's sign-in page (deploy/login), which comes back to this page.
+function signIn() {
+  const m = location.pathname.match(/^\/_service\/uds\/_db\/([^/]+)\//);
+  if (m) location.href = `/_db/${m[1]}/arlo/?next=` + encodeURIComponent(location.pathname + location.search);
+}
 
-fetch("api/versions").then(r => r.ok ? r.json() : null).then(v => {
+fetch("api/versions").then(r => r.status === 401 ? signIn() : r.ok ? r.json() : null).then(v => {
   if (!v) return;
   document.querySelectorAll("select.version").forEach(sel => {
     for (const ver of v.versions) {
@@ -133,11 +161,18 @@ function renderContext(data) {
   const v = data.version || {};
   if (v.used && v.used.length) chips.push(`<span class="chip">${v.default ? "Latest stable: " : "Version: "}${esc(v.used.join(", "))}</span>`);
   if (v.missing && v.missing.length) chips.push(`<span class="chip warn">No full docs loaded for ${esc(v.missing.join(", "))}</span>`);
+  const live = data.live;
+  if (live) chips.push(`<span class="chip">Live: ${esc(live.sources.join(", "))}</span>`);
+  if (live && live.error) chips.push(`<span class="chip warn">${esc(live.error)}</span>`);
   $("answer-chips").innerHTML = chips.join("");
   const facts = data.timeline || [];
+  const calls = (live && live.calls) || [];
   $("facts").innerHTML = facts.length
     ? `<details><summary>Release history and feature timeline used (${facts.length})</summary><ul>${
         facts.map(f => `<li>${md(f).replace(/^<p>|<\/p>\s*$/g, "")}</li>`).join("")}</ul></details>` : "";
+  if (calls.length) $("facts").innerHTML += `<details><summary>Live lookups (${calls.length})</summary><ul>${
+    calls.map(c => `<li><b>${esc(c.source)}</b> · ${esc(c.tool)} <code>${esc(JSON.stringify(c.arguments || {}))}</code>${
+      c.error ? ` <span class="error">${esc(c.error)}</span>` : ""}</li>`).join("")}</ul></details>`;
 }
 
 function renderSources(sources) {
@@ -158,10 +193,10 @@ function renderSources(sources) {
 }
 
 function showResults(question, version) {
-  $("landing").hidden = true;
-  $("results-view").hidden = false;
-  $("q-results").value = question;
-  document.querySelectorAll("select.version").forEach(s => s.value = version || "");
+  document.body.classList.add("answered");
+  $("results").hidden = false;
+  $("q").value = question;
+  $("version").value = version || "";
   $("answer").innerHTML = `<span class="muted cursor">Searching the knowledge graph</span>`;
   $("answer-state").textContent = "";
   $("answer-chips").innerHTML = ""; $("facts").innerHTML = "";
@@ -172,7 +207,8 @@ async function ask(question, version, push = true) {
   question = (question || "").trim();
   if (!question || busy) return;
   busy = true;
-  document.querySelectorAll(".searchbar button").forEach(b => b.disabled = true);
+  $("form").querySelector("button").disabled = true;
+  closePops();
   if (push) {
     const params = new URLSearchParams({ q: question });
     if (version) params.set("version", version);
@@ -187,6 +223,7 @@ async function ask(question, version, push = true) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question, version: version || null }),
     });
+    if (res.status === 401) { signIn(); return; }
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -218,19 +255,83 @@ async function ask(question, version, push = true) {
     $("answer").innerHTML = (text ? md(text) : "") + `<p class="error">Error: ${esc(err.message)}</p>`;
   } finally {
     busy = false;
-    document.querySelectorAll(".searchbar button").forEach(b => b.disabled = false);
+    $("form").querySelector("button").disabled = false;
   }
 }
 
-$("form-landing").onsubmit = e => { e.preventDefault(); ask($("q-landing").value, e.target.querySelector("select").value); };
-$("form-results").onsubmit = e => { e.preventDefault(); ask($("q-results").value, e.target.querySelector("select").value); };
-document.querySelectorAll(".examples button").forEach(b => b.onclick = () => ask(b.textContent, ""));
-$("home").onclick = () => { history.pushState({}, "", location.pathname); $("results-view").hidden = true; $("landing").hidden = false; $("q-landing").value = ""; $("q-landing").focus(); document.title = "Ask Arlo"; };
+$("form").onsubmit = e => { e.preventDefault(); ask($("q").value, $("version").value); };
+
+// Sample questions and Data loaded: small pop-ups under the box
+const pops = { "samples-btn": "samples", "data-btn": "data-pop" };
+function closePops(except) {
+  for (const [btn, pop] of Object.entries(pops)) if (btn !== except) { $(pop).hidden = true; $(btn).setAttribute("aria-expanded", "false"); }
+}
+for (const [btn, pop] of Object.entries(pops)) {
+  $(btn).onclick = e => {
+    e.stopPropagation();
+    closePops(btn);
+    const open = $(pop).hidden;
+    $(pop).hidden = !open; $(btn).setAttribute("aria-expanded", String(open));
+    if (open && pop === "data-pop") loadData();
+  };
+  $(pop).onclick = e => e.stopPropagation();
+}
+document.addEventListener("click", () => closePops());
+document.addEventListener("keydown", e => { if (e.key === "Escape") closePops(); });
+document.querySelectorAll("#samples .q").forEach(b => b.onclick = () => { closePops(); ask(b.textContent, $("version").value); });
+
+const day = iso => iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "–";
+const num = n => (n || 0).toLocaleString();
+// MCP tools: live systems Arlo asks at question time (nothing is loaded from them)
+async function loadTools() {
+  try {
+    const res = await fetch("api/tools");
+    if (res.status === 401) { signIn(); return; }
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    const t = (await res.json()).tools;
+    $("tools").innerHTML = t.length ? `<table>
+      <thead><tr><th>System</th><th>Answers</th><th>Status</th></tr></thead>
+      <tbody>${t.map(x => `<tr><td>${esc(x.label)}</td><td>${esc(x.description)}</td>
+        <td>${x.ready ? "live" : `<span class="muted" title="${esc("missing: " + x.missing.join(", "))}">not set up</span>`}</td></tr>`).join("")}</tbody>
+    </table>
+    <div class="note">Asked at question time with read-only tools, never loaded. Arlo decides per question whether one is needed.</div>`
+      : `<div class="note">None enabled.</div>`;
+  } catch (err) {
+    $("tools").innerHTML = `<div class="note error">Could not load the tools: ${esc(err.message)}</div>`;
+  }
+}
+
+async function loadData() {
+  loadTools();
+  try {
+    const res = await fetch("api/data");
+    if (res.status === 401) { signIn(); return; }
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    const d = await res.json();
+    if (!d.datasets.length) { $("data").innerHTML = `<div class="note">Nothing loaded yet.</div>`; return; }
+    const total = (k) => d.datasets.reduce((a, r) => a + (r[k] || 0), 0);
+    $("data").innerHTML = `<table>
+      <thead><tr><th>Data</th><th>Last refreshed</th><th class="n">Docs</th><th class="n">Chunks</th></tr></thead>
+      <tbody>${d.datasets.map(r => `<tr><td>${esc(r.name)}</td><td>${day(r.refreshed)}</td><td class="n">${num(r.documents)}</td><td class="n">${num(r.chunks)}</td></tr>`).join("")}
+      <tr><td><b>Total</b></td><td></td><td class="n"><b>${num(total("documents"))}</b></td><td class="n"><b>${num(total("chunks"))}</b></td></tr></tbody>
+    </table>${d.last_checked ? `<div class="note">Sources last checked for updates: ${day(d.last_checked)}</div>` : ""}`;
+  } catch (err) {
+    $("data").innerHTML = `<div class="note error">Could not load: ${esc(err.message)}</div>`;
+  }
+}
+
+function reset() {
+  document.body.classList.remove("answered");
+  $("results").hidden = true;
+  $("q").value = ""; $("q").focus();
+  document.title = "Ask Arlo";
+}
+$("home").onclick = () => { if (busy) return; history.pushState({}, "", location.pathname); reset(); };
 
 function fromUrl() {
   const p = new URLSearchParams(location.search);
   if (p.get("q")) ask(p.get("q"), p.get("version") || "", false);
-  else { $("results-view").hidden = true; $("landing").hidden = false; }
+  else reset();
 }
 window.addEventListener("popstate", fromUrl);
 fromUrl();

@@ -1,6 +1,7 @@
 """Unit tests for the parts of Arlo that need no platform: run with `pytest`."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from arlo.connectors import hugo
@@ -614,3 +615,272 @@ def test_write_env_keeps_other_lines(tmp_path):
     assert env.read_text() == ("# comment\nARANGO_URL=https://x:8529   # note\nARANGO_USERNAME=arlo_user\n"
                                "ARANGO_PASSWORD=new\nARANGO_ADMIN_USERNAME=root\n")
     assert oct(env.stat().st_mode)[-3:] == "600"
+
+
+def test_resolve_latest_names_the_stable_release():
+    from arlo.query import QueryService
+
+    svc = QueryService.__new__(QueryService)
+    svc.version_map = lambda: {"latest": "3.12", "current": "3.12"}
+    r = svc.resolve_latest
+    assert r("what changes between 4.x and the current stable version of ArangoDB?") == (
+        "what changes between 4.x and the current stable version (3.12) of ArangoDB?")
+    assert r("What changed between 3.11 and the stable release?").endswith("the stable release (3.12)?")
+    assert r("Is 3.10 still a stable version?") == "Is 3.10 still a stable version?"
+    assert r("What is the latest CDP release?") == "What is the latest CDP release?"
+
+
+def test_instructions_name_the_configured_current_release():
+    from arlo.query import QueryService, VersionChoice
+
+    from arlo.registry import Product
+    from arlo.versions import Catalog
+
+    svc = QueryService.__new__(QueryService)
+    svc.version_map = lambda: {"latest": "5.1", "current": "5.1", "product": "Acme DB"}
+    rows = [{"line": "5.0", "release_date": "2025-01-01"}, {"line": "5.1", "release_date": "2026-01-01"}, {"line": "6.x"}]
+    svc.catalogs = lambda: {"acme": Catalog.build(Product("acme", "Acme DB"), rows)}
+    text = svc.instructions(VersionChoice(asked=["6.x"], used=["6.x", "5.1"]), [])
+    assert "The current stable release of Acme DB is 5.1." in text
+    assert "6.x is in development" in text and "5.1 is in development" not in text
+
+
+def test_products_setting(tmp_path):
+    from arlo.registry import load_registry
+
+    f = tmp_path / "sources.yaml"
+    f.write_text("products:\n  acme:\n    name: Acme DB\n    current: '5.1'\n  other: {}\nsources: []\n")
+    products = load_registry(f).products
+    assert list(products) == ["acme", "other"]
+    assert (products["acme"].name, products["acme"].current) == ("Acme DB", "5.1")
+    assert products["other"].current == "auto"
+
+
+def _catalog(order="numeric_sequential", versions=(), current="auto"):
+    from arlo.registry import Product
+    from arlo.versions import Catalog
+
+    rows = [{"line": line, "release_date": d, "prerelease": False} for line, d in
+            [("3.9", "2022-01-01"), ("3.10", "2022-09-01"), ("3.11", "2023-05-01"), ("3.12", "2024-03-01")]]
+    rows += [{"line": "4.0", "release_date": None}, {"line": "4.x", "release_date": None}]
+    return Catalog.build(Product("db", "Some DB", current, order, list(versions)), rows)
+
+
+def test_catalog_numeric_order_and_scopes():
+    c = _catalog()
+    assert c.lines == ["3.9", "3.10", "3.11", "3.12", "4.0", "4.x"]
+    assert c.current == "3.12"
+    assert c.previous("3.12") == ["3.9", "3.10", "3.11"]
+    assert c.future() == ["4.0", "4.x"]
+    assert c.since("3.10") == ["3.11", "3.12"]
+    assert c.between("3.12", "3.11") == ["3.12"]
+    assert c.line_of("3.12.4") == "3.12" and c.line_of("4.2") == "4.x" and c.line_of("1.5") is None
+    assert _catalog(current="3.11").future() == ["3.12", "4.0", "4.x"]
+
+
+def test_catalog_alpha_and_arbitrary_orders():
+    from arlo.registry import Product
+    from arlo.versions import Catalog
+
+    rows = [{"line": n, "release_date": d} for n, d in [("Badger", "2024-01-01"), ("Arctic", "2023-01-01"), ("Cobra", None)]]
+    alpha = Catalog.build(Product("p", "P", version_order="alpha_sequential"), rows)
+    assert alpha.lines == ["Arctic", "Badger", "Cobra"] and alpha.current == "Badger" and alpha.future() == ["Cobra"]
+    arbitrary = Catalog.build(Product("p", "P", version_order="arbitrary", versions=["Cobra", "Arctic"]), rows)
+    assert arbitrary.lines == ["Cobra", "Arctic", "Badger"]  # the list first, then by release date
+
+
+def test_rules_understanding():
+    from arlo.understand import _resolve, _rules
+
+    cats = {"db": _catalog()}
+
+    def u(q):
+        x = _rules(q, cats)
+        x.product = x.product or "db"
+        _resolve(x, cats["db"])
+        return x
+
+    x = u("what functions does 3.12 have that no previous versions had?")
+    assert (x.scope, x.anchor, x.lines) == ("previous", "3.12", ["3.9", "3.10", "3.11"])
+    x = u("what's on the roadmap?")
+    assert (x.intent, x.scope, x.lines) == ("roadmap", "future", ["4.0", "4.x"])
+    x = u("what changed between 3.10 and the current stable version?")
+    assert (x.scope, x.anchor, x.end, x.lines) == ("range", "3.10", "3.12", ["3.11", "3.12"])
+    x = u("how do I store a 1.5 GB document?")
+    assert x.scope == "none" and x.explicit == []
+
+
+def test_confluence_filters_title_and_recent_edits():
+    from datetime import date, timedelta
+
+    from arlo.connectors.systems import ConfluenceConnector
+    from arlo.registry import Source
+
+    recent = (date.today() - timedelta(days=10)).isoformat() + "T00:00:00Z"
+    old = (date.today() - timedelta(days=800)).isoformat() + "T00:00:00Z"
+    source = Source(name="s", type="confluence", options={"title_match": "^(Release Sign-Off|Releases Overview)",
+                                                          "modified_within_days": 365})
+    c = ConfluenceConnector(source, settings=None, cursor={}, known={})
+    page = lambda title, edited: {"title": title, "version": {"createdAt": edited}}  # noqa: E731
+    assert c._wanted(page("Release Sign-Off for 3.12.14", recent))
+    assert c._wanted(page("releases overview", recent))
+    assert not c._wanted(page("Release Tests 3.12.14", recent))
+    assert not c._wanted(page("Release Sign-Off for 3.4.1", old))
+    assert ConfluenceConnector(Source(name="s", type="confluence"), None, {}, {})._wanted(page("Anything", old))
+
+
+# ---------------------------------------------------------------------------- "out of date" flag
+class _KgDb:
+    """Just enough of a database for Platform.kg_orphans / mark_updated: rags + KG collections by partition."""
+
+    def __init__(self, rags, kg):
+        self.rags, self.kg = list(rags), {k: list(v) for k, v in kg.items()}
+
+    def has_collection(self, name):
+        return name == "kb_rags" or name in self.kg
+
+    @property
+    def aql(self):
+        return self
+
+    def execute(self, query, bind_vars=None):
+        p = set((bind_vars or {}).get("p", []))
+        name = query.split(" IN ", 1)[1].split()[0]
+        rows = self.kg.get(name, [])
+        if "RETURN r.rag_partition_id" in query:
+            return iter(self.rags)
+        if "NOT IN @p" in query:
+            from collections import Counter
+            return iter(Counter(d["partition_id"] for d in rows if d["partition_id"] not in p).items())
+        if "REMOVE" in query:
+            self.kg[name] = [d for d in rows if d["partition_id"] not in p]
+            return iter([])
+        if "IN @p RETURN d" in query:
+            return iter([d for d in rows if d["partition_id"] in p])
+        if "COLLECT p = d.partition_id RETURN p" in query:
+            return iter({d["partition_id"] for d in rows})
+        raise AssertionError(query)
+
+
+def _kg_platform(db, overviews):
+    from arlo.cdp import Platform
+
+    class FakePlatform(Platform):
+        project_name = "kb"
+
+        def __init__(self):
+            self.settings, self.log, self.orchestrated = None, lambda _m: None, []
+
+        def overview(self):
+            return overviews.pop(0)
+
+        def _importer_orchestration(self):
+            return {"status": "completed"}
+
+        def partitions_by_category(self, _db):
+            return {"cdp": ["kb_cdp_0_a"], "amp": ["kb_amp_0_a"]}
+
+        def orchestrate_categories(self, categories):
+            self.orchestrated.append(categories)
+            return {"status": "up to date"}
+
+    return FakePlatform()
+
+
+def _overview(stale, new=()):
+    return {"knowledgeGraph": {"stale": stale, "newCategories": list(new)}, "strategies": {"stale": False}}
+
+
+def test_mark_updated_removes_orphan_partitions_and_records_built_categories(tmp_path: Path):
+    db = _KgDb(["kb_cdp_0_a", "kb_amp_0_a"], {
+        "kb_Documents": [{"partition_id": "kb_cdp_0_a"}],
+        "kb_Communities": [{"partition_id": "kb_cdp_0_a"}, {"partition_id": "kb_old_9_b"}, {"partition_id": "kb_old_9_b"}],
+        "kb_Relations": [{"partition_id": "kb_old_9_b"}],
+    })
+    platform = _kg_platform(db, [_overview(True, ["cdp", "amp"]), _overview(False)])
+    assert platform.kg_orphans(db) == {"kb_Relations": {"kb_old_9_b": 1}, "kb_Communities": {"kb_old_9_b": 2}}
+
+    assert platform.mark_updated(db, backup_dir=tmp_path) is True
+    assert platform.kg_orphans(db) == {}
+    assert db.kg["kb_Communities"] == [{"partition_id": "kb_cdp_0_a"}]
+    saved = json.loads(next(tmp_path.glob("kg-orphans-*.json")).read_text())
+    assert len(saved["kb_Communities"]) == 2 and len(saved["kb_Relations"]) == 1
+    # cdp is already in the graph (free to record); amp was never imported: left to `arlo load`
+    assert platform.orchestrated == [["cdp"]]
+
+
+def test_mark_updated_does_nothing_when_up_to_date(tmp_path: Path):
+    db = _KgDb(["kb_cdp_0_a"], {"kb_Communities": [{"partition_id": "kb_gone_1_a"}]})
+    platform = _kg_platform(db, [_overview(False)])
+    assert platform.mark_updated(db, backup_dir=tmp_path) is True
+    assert db.kg["kb_Communities"] == [{"partition_id": "kb_gone_1_a"}] and not list(tmp_path.iterdir())
+
+
+# ---------------------------------------------------------------------------- live sources, registry on/off
+class _FakeCollection:
+    def __init__(self):
+        self.docs = {}
+
+    def get(self, key):
+        return self.docs.get(key)
+
+    def insert(self, doc, overwrite=False):
+        self.docs[doc["_key"]] = dict(doc)
+
+
+class _FakeDb:
+    def __init__(self):
+        self.c = _FakeCollection()
+
+    def collection(self, _name):
+        return self.c
+
+
+def _registry_file(tmp_path: Path) -> Path:
+    path = tmp_path / "sources.yaml"
+    path.write_text(
+        "sources:\n"
+        "  - {name: docs, type: git, enabled: true}\n"
+        "  - {name: blog, type: web, enabled: false}\n"
+        "  - {name: jira-live, type: mcp, enabled: true, builtin: jira, keywords: ['jira', '(?-i:[A-Z][A-Z0-9]+-\\d{2,})']}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_live_sources_are_not_ingested(tmp_path: Path):
+    from arlo.registry import load_registry
+
+    registry = load_registry(_registry_file(tmp_path))
+    assert [s.name for s in registry.ingested()] == ["docs"]
+    assert [s.name for s in registry.live()] == ["jira-live"]
+
+
+def test_source_on_off_is_kept_in_the_database(tmp_path: Path):
+    from arlo.registry import load_registry
+
+    path, db = _registry_file(tmp_path), _FakeDb()
+    load_registry(path, db).set_enabled("blog", True, db)
+    _registry_file(tmp_path)
+    # a redeploy brings back the packaged file (blog off): the database copy still wins
+    assert load_registry(path, db).get("blog").enabled is True
+    assert load_registry(path).get("blog").enabled is False
+
+
+def test_live_rules_route_by_keywords(tmp_path: Path):
+    from arlo.registry import load_registry
+    from arlo.understand import Understanding, _live_rules
+
+    live = load_registry(_registry_file(tmp_path)).live()
+    for question, wanted in [("How many Jira bugs were opened in November?", True), ("What is BTS-2609 about?", True),
+                             ("What is new for GPT-5 in AutoGraph?", False), ("How do I create an index?", False)]:
+        u = Understanding()
+        _live_rules(u, question, live)
+        assert bool(u.live_sources()) is wanted, question
+
+
+def test_retriever_no_data_answer_is_recognised():
+    from arlo.query import NO_DATA_RE
+
+    assert NO_DATA_RE.match("No relevant data found for your query.")
+    assert not NO_DATA_RE.match("There is no relevant data in 3.12 for this.")

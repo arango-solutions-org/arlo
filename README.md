@@ -25,7 +25,7 @@ original plan.
                                  └──► timeline, release dates, capabilities          AutoRAG retriever
                                       (arlo_timeline graph)                                │
                                                   query service (version filter, exact facts, sources)
-                                                    ├── web UI: Ask Arlo, chat, admin (+ weekly sync scheduler)
+                                                    ├── web UI: Ask Arlo, admin (+ weekly sync scheduler)
                                                     └── MCP server ──► Claude Desktop / Claude Code
 ```
 
@@ -43,7 +43,7 @@ arlo setup-user --write-env # create arlo_user (read/write on the Arlo database 
 arlo collect                # pull the docs into data/corpus (local, free, ~10 s)
 arlo load --dry-run         # what would be loaded per category, and how many tokens
 arlo sync                   # collect + load into CDP + smoke test + feature timeline
-arlo serve                  # http://127.0.0.1:8080/ask (Ask Arlo), / (chat), /admin
+arlo serve                  # http://127.0.0.1:8080/ (Ask Arlo), /admin
 arlo ask "Does FULLTEXT() still work in 3.12?"
 ```
 
@@ -137,6 +137,10 @@ Tools: `search_arango_docs(question, version?, mode?)`, `get_document(id)`, `fin
 
 ### Sources and the registry (`config/sources.yaml`)
 
+**Products** (`products:`) name what Arlo answers about. The first is the main product: its `current` release line is what "the current stable version" or "the latest release" means in a question, and lines after it are the future ones (unreleased, the roadmap). `current: auto` (the default) takes the newest released line from Arlo's release history (`arlo_versions`); a value such as `"3.12"` pins it. `version_order` sorts the release lines: `numeric_sequential` (3.9 < 3.12), `alpha_sequential` (by name) or `arbitrary` (a `versions:` list, then release dates).
+
+**Understanding a question** (`understand.py`) comes before the search: its intent (changes, release info, roadmap, how-to, explanation), its product, and its **version scope**: exact, previous ("what does 3.12 have that no previous version had?"), since, future ("what's on the roadmap?"), current, or a range. The product's version catalog (`versions.py`) turns the scope into release lines; the scope picks the documentation searched and the feature-timeline facts given to the model (items new in a line are also checked against the earlier lines' documentation). By default this is OpenAI's [Decisions API](https://developers.openai.com/api/docs/guides/decisions) (`ARLO_UNDERSTANDING=decisions`, `ARLO_DECISION_MODEL=gpt-6-luna`: one call of choice questions, ~0.3 s, input tokens only, about $0.00003 a question), whose choices come from the configured products and their release lines; `ARLO_UNDERSTANDING=rules` uses text patterns only, which are also the fallback.
+
 Only sources in the registry are synced; each has an owner and a schedule. Types:
 
 | Type | What | Change detection |
@@ -145,9 +149,10 @@ Only sources in the registry are synced; each has an owner and a schedule. Types
 | `dropfolder` | PDFs, Word, Markdown, text, HTML in `data/dropbox/`; approved uploads land here | file size/time, then content hash |
 | `links` | URLs approved on the admin page (`data/curated_links.json`) | content hash |
 | `jira` | issues matching a JQL query, e.g. roadmap epics, with roadmap status and target release | `updated` |
-| `confluence` | spaces and/or picked pages (optionally their children) | page version |
+| `confluence` | spaces and/or picked pages (optionally their children); filters `title_match` (regex), `modified_within_days` | page version |
 | `gdrive` | picked Drive files and folders only, never the whole drive (service account) | `modifiedTime` |
 | `web` | listed URLs or a sitemap filtered by prefix, only for content not available from source | content hash |
+| `mcp` | **live**, not synced: asked at question time (see below) | – |
 
 A page only counts as changed when its **change key** changes: the content without its "Last updated" date and
 without tooling-only edits (code-fence labels, test markers, whitespace). That keeps date bumps and docs-build
@@ -162,6 +167,30 @@ ArangoDB 3.12 (stable), 4.x (in development: lifecycle *planned*), 3.11 and 3.10
 the ecosystem (drivers, SDKs, MCP server) and AMP, plus a generated **versions page** (current ArangoDB and CDP
 releases). Each version's lifecycle comes from the repo's `versions.yaml`. Jira, Confluence, Drive and web
 examples are included but disabled until credentials and scope are agreed.
+
+### Live sources (`type: mcp`)
+
+Some questions have their answer only in a live system: "how many Jira bugs were opened in November 2026?". Sources
+of type `mcp` are asked at question time and never loaded (`live.py`). The understanding step decides per question,
+in the same Decisions call: one predicate per enabled live source (from its `use_for`) and one for the documents.
+A source the question needs (probability ≥ 0.5) is asked through a short tool loop (OpenAI function calling,
+`ARLO_CHAT_MODEL`, read-only tools only). When the documents cannot help (documents predicate < 0.5) its findings
+are the answer; otherwise they are given to the knowledge-graph answer as facts. Without the Decisions API the
+source's `keywords` route instead. Ask Arlo's **Data loaded** pop-up lists them under *MCP tools*.
+
+- `jira-live` (`builtin: jira`, enabled): Arlo's own Jira tools over the Jira REST API with the `ATLASSIAN_*` login:
+  `jira_search(jql)` (exact counts up to 2,000 matches, grouped by project, status, type, priority, assignee) and
+  `jira_issue(key)`.
+- `atlassian-rovo-mcp` (`url: https://mcp.atlassian.com/v2/mcp`, disabled): Atlassian's own MCP server (Jira,
+  Confluence, people). It needs a **scoped** API token in `ATLASSIAN_MCP_TOKEN`; a classic token connects, but every
+  Jira/Confluence tool answers "missing the scope claim".
+
+A remote MCP server: `url`, `auth: {type: basic, username_env, password_env}` or `{type: bearer, token_env}`,
+`headers_env`, `tools` (an allow-list; only tools the server marks read-only are ever used), `instructions`
+(notes for the model). Secrets stay in the environment; the registry names the variables.
+
+On/off on the admin page is saved in the database (`arlo_categories/source_settings`) and wins over the file, so
+it survives a redeploy; the platform service's copy of `sources.yaml` comes from the deployed package.
 
 ### Categories and strategies
 
@@ -184,8 +213,15 @@ VectorRAG override (`arlo_categories.<category>.partition_overrides`).
 
 It is idempotent and resumable: each document goes `uploaded → inserted → loaded`. A failed update batch is marked
 for replacement on the next run. `arlo resume` finishes an import interrupted by a crash; `arlo recluster
-<partition>` rebuilds communities of a partition that changed a lot (the loader prints which). Every change is
-recorded in `arlo_changes`, every run in `arlo_sync_runs`.
+--flagged` (or `arlo recluster <partition>...`) rebuilds the communities of partitions that changed a lot (the
+loader prints which), one at a time. Every change is recorded in `arlo_changes`, every run in `arlo_sync_runs`.
+
+Loads and reclusters end with `arlo mark_updated`, which keeps the platform's knowledge graph card from showing
+"out of date" when nothing is waiting to import. AutoGraph calls the graph stale while it holds records of a
+partition that no strategy has any more (left behind by reclusters and partition removals); `mark_updated`
+removes those, after saving them to `backups/kg-orphans-*.json`, and records categories that are already imported
+as built. It never imports anything. Don't use the platform's own refresh button on the project: it re-runs the
+strategizer and overrides the strategies in `config/sources.yaml`.
 
 ### Answering
 
@@ -226,8 +262,7 @@ All in the named graph `arlo_timeline`, with vertex-centric indexes on the event
 
 | Page | |
 |---|---|
-| `/ask` | **Ask Arlo**: one question, the answer streamed on top, the facts used, the sources as search results with snippets; the question is in the URL (`?q=`) to share |
-| `/` | chat |
+| `/` (also `/ask`) | **Ask Arlo**: a search-page layout: one question box, the answer streamed right below it, the facts used, the sources as search results with snippets; **Sample questions** and **Data loaded** (data sets, last refreshed, documents and chunks) pop-ups; the question is in the URL (`?q=`) to share |
 | `/admin` | status, **Sync now** and the weekly schedule, **Add document** (a link or a file upload), the **review queue** (preview, near-duplicate warnings, approve/reject), the **source registry**, recent syncs and changes |
 
 Pages use relative paths, so they also work under the platform's service prefix. Links are fetched with Arlo's
@@ -298,7 +333,8 @@ once, then only changed pages; grouping new features into capabilities is a few 
 arlo sync [--source NAME] [--full] [--no-load] [--no-timeline] [--no-smoke] [--max-new N]
 arlo collect [--source NAME] [--full]
 arlo load [--category C] [--dry-run] [--max-new N] [--no-smoke]
-arlo status | smoke | timeline [--full] | resume | deploy-retriever | recluster PARTITION...
+arlo status | smoke | timeline [--full] | resume | deploy-retriever | mark_updated
+arlo recluster PARTITION... | --flagged
 arlo capabilities [--product arangodb|cdp] [--json]
 arlo ask "QUESTION" [--version 3.11] [--mode unified|local|global] [--json]
 arlo serve [--host 127.0.0.1] [--port 8080]

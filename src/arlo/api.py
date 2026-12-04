@@ -1,8 +1,8 @@
 """
 The query service API, the test UI and the admin page.
 
-    GET  /                       query page (chat)
-    GET  /ask                    Ask Arlo: one question, an answer and its sources (search-results style)
+    GET  /                       Ask Arlo: one question, the answer and its sources (search-page style)
+    GET  /ask                    the same page (older links)
     GET  /admin                  admin page
     POST /api/ask                {question, version?, mode?} -> answer, sources, version, timeline
     POST /api/ask/stream         same, as server-sent events (context, delta..., final)
@@ -10,6 +10,9 @@ The query service API, the test UI and the admin page.
     GET  /api/documents?q=...    find documents by title / URL
     GET  /api/features?name=...  feature timeline entries
     GET  /api/versions           versions with loaded documentation
+    GET  /api/data               the data sets loaded: documents, chunks, last refreshed
+    GET  /api/tools              live sources (MCP tools) asked at question time: Jira, ...
+    GET  /api/docs               the API's interactive documentation (Swagger UI)
 
     /api/admin/...               status, sources, sync, runs, changes, review queue
 
@@ -46,8 +49,13 @@ from .store import DatabaseMissing, get_db, recent
 from .timeline import feature_history
 
 WEB = Path(__file__).parent / "web"
+# Pages are revalidated on every load, so a redeploy shows at once (no stale page from the browser cache).
+NO_CACHE = {"Cache-Control": "no-cache"}
 
-app = FastAPI(title="Arlo", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
+# servers ".." : the API docs page (…/api/docs) sends its "Try it out" calls to Arlo's root, also under the
+# platform's path prefix (/_service/uds/_db/arlo/arlo/), where an absolute "/" would leave Arlo.
+app = FastAPI(title="Arlo", version="1.0.0", docs_url=None, redoc_url=None, openapi_url="/api/openapi.json",
+              servers=[{"url": "..", "description": "this Arlo"}])
 app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 
@@ -61,7 +69,22 @@ def _start_scheduler() -> None:
     def refreshed() -> None:
         get_service().clear_cache()  # new categories and versions are visible right away
 
-    start_scheduler(get_settings().sync_schedule, log, on_finish=refreshed)
+    def start() -> None:
+        settings = get_settings()
+        # A fresh container has no local corpus: restore it from the database first, so
+        # answers get the documentation's version markers and the earlier-docs check
+        # (QueryService.earlier_docs). Before the scheduler, so a sync never runs alongside.
+        if settings.corpus_in_db and not (settings.corpus_dir / "manifest.json").is_file():
+            try:
+                from .state import restore_corpus
+
+                restore_corpus(get_db(settings, create=False), settings, log)
+                get_service().clear_cache()
+            except Exception as exc:  # noqa: BLE001 - answering works without it
+                log(f"corpus restore skipped: {exc}")
+        start_scheduler(settings.sync_schedule, log, on_finish=refreshed)
+
+    threading.Thread(target=start, name="arlo-startup", daemon=True).start()
 
 
 class Question(BaseModel):
@@ -85,18 +108,14 @@ def _errors(_request, exc: Exception):
 
 # ---------------------------------------------------------------------------- pages
 @app.get("/", include_in_schema=False)
-def page_query():
-    return FileResponse(WEB / "index.html")
-
-
 @app.get("/ask", include_in_schema=False)
 def page_ask():
-    return FileResponse(WEB / "ask.html")
+    return FileResponse(WEB / "ask.html", headers=NO_CACHE)
 
 
 @app.get("/admin", include_in_schema=False)
 def page_admin():
-    return FileResponse(WEB / "admin.html")
+    return FileResponse(WEB / "admin.html", headers=NO_CACHE)
 
 
 @app.get("/doc/{key}", include_in_schema=False)
@@ -122,6 +141,22 @@ else {{ const pre = document.createElement("pre"); pre.textContent = t; el.appen
     from fastapi.responses import HTMLResponse
 
     return HTMLResponse(page)
+
+
+@app.get("/api/docs", include_in_schema=False)
+def page_api_docs():
+    """Swagger UI, loading the schema by a relative URL (FastAPI's own page asks for /api/openapi.json, which
+    under the platform's path prefix is outside Arlo: "Failed to load API definition")."""
+    from fastapi.openapi.docs import get_swagger_ui_html
+
+    return get_swagger_ui_html(openapi_url="openapi.json", title="Arlo API")
+
+
+def _db_or_none(settings):
+    try:
+        return get_db(settings, create=False)
+    except BaseException:  # noqa: BLE001 - the registry file still answers
+        return None
 
 
 # ---------------------------------------------------------------------------- query
@@ -181,6 +216,57 @@ def versions():
     return {"latest": vm["latest"], "versions": sorted(vm["versions"]), "categories": vm["categories"]}
 
 
+@app.get("/api/data")
+def data_loaded():
+    """Per data set (category) with documents: its name, documents, chunks and when it last changed."""
+    settings = get_settings()
+    categories = load_registry(settings.sources_file).categories
+    try:
+        db = get_db(settings, create=False)
+    except DatabaseMissing:
+        return {"datasets": [], "last_checked": None}
+    docs = {r["category"]: r for r in db.aql.execute(
+        "FOR d IN arlo_documents COLLECT category = d.category AGGREGATE n = COUNT(1), refreshed = MAX(d.updated_at) "
+        "RETURN {category, n, refreshed}"
+    )}
+    chunks = {}
+    if db.has_collection(f"{settings.project}_Chunks"):
+        prefix = settings.project + "_"
+        for r in db.aql.execute(
+            "FOR c IN @@chunks COLLECT p = c.partition_id WITH COUNT INTO n RETURN {p, n}",
+            bind_vars={"@chunks": f"{settings.project}_Chunks"},
+        ):
+            # partition IDs are <project>_<category>_<number>_<letter>
+            name = (r["p"] or "").removeprefix(prefix).rsplit("_", 2)[0]
+            chunks[name] = chunks.get(name, 0) + r["n"]
+    checked = next(db.aql.execute(
+        "FOR r IN arlo_sync_runs FILTER r.status == 'ok' SORT r.finished_at DESC LIMIT 1 RETURN r.finished_at"
+    ), None)
+    order = list(categories)
+    rows = [
+        {
+            "category": name,
+            "name": (categories[name].label or categories[name].description or name) if name in categories else name,
+            "documents": d["n"],
+            "chunks": chunks.get(name, 0),
+            "refreshed": d["refreshed"],
+        }
+        for name, d in docs.items()
+    ]
+    rows.sort(key=lambda r: order.index(r["category"]) if r["category"] in order else len(order))
+    return {"datasets": rows, "last_checked": checked}
+
+
+@app.get("/api/tools")
+def live_tools():
+    """The live sources (registry type mcp): systems asked at question time instead of loaded (Jira, ...)."""
+    from .live import describe
+
+    settings = get_settings()
+    registry = load_registry(settings.sources_file, _db_or_none(settings))
+    return {"tools": [describe(s) for s in registry.sources if s.type == "mcp" and s.enabled]}
+
+
 # ---------------------------------------------------------------------------- admin: status
 @app.get("/api/admin/status")
 def admin_status():
@@ -219,11 +305,14 @@ def admin_status():
 @app.get("/api/admin/sources")
 def admin_sources():
     settings = get_settings()
-    registry = load_registry(settings.sources_file)
+    from .live import describe
+
+    registry = load_registry(settings.sources_file, _db_or_none(settings))
     corpus = Corpus(settings.corpus_dir)
     stats = corpus.stats()["by_source"]
     return [
-        {**s.as_dict(), "documents": stats.get(s.name, 0), "last_sync": corpus.cursor(s.name).get("last_sync")}
+        {**s.as_dict(), "documents": stats.get(s.name, 0), "last_sync": corpus.cursor(s.name).get("last_sync"),
+         **({"live": describe(s)} if s.type == "mcp" else {})}
         for s in registry.sources
     ]
 
@@ -234,12 +323,15 @@ class Enabled(BaseModel):
 
 @app.post("/api/admin/sources/{name}/enabled")
 def admin_source_enabled(name: str, body: Enabled):
-    registry = load_registry(get_settings().sources_file)
+    settings = get_settings()
+    db = _db_or_none(settings)
+    registry = load_registry(settings.sources_file, db)
     try:
-        registry.set_enabled(name, body.enabled)
+        registry.set_enabled(name, body.enabled, db)  # kept in the database: survives a redeploy
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
-    return {"name": name, "enabled": body.enabled}
+    get_service().clear_cache()  # live sources switched on or off answer at once
+    return {"name": name, "enabled": body.enabled, "saved_in_database": db is not None}
 
 
 @app.get("/api/admin/runs")

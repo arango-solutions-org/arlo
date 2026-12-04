@@ -539,7 +539,7 @@ def candidate_terms(question: str) -> tuple[list[str], list[str]]:
 WEAK_KINDS = ["feature", "storage_engine", "index_type", "deployment_mode", "tool", "driver", "aql_keyword", "platform_service"]
 
 
-def timeline_facts(db, question: str, limit: int = 25) -> list[str]:
+def timeline_facts(db, question: str, limit: int = 25, product_names: dict[str, str] | None = None) -> list[str]:
     strong, weak = candidate_terms(question)
     if not (strong or weak) or not db.has_collection("arlo_features"):
         return []
@@ -561,13 +561,15 @@ def timeline_facts(db, question: str, limit: int = 25) -> list[str]:
           FILTER LENGTH(events) > 0
           SORT f.name_lower IN @strong DESC
           LIMIT @limit
-          RETURN {name: f.name, kind: f.kind, events, replaced}
+          RETURN {name: f.name, kind: f.kind, product: f.product, events, replaced}
         """,
         bind_vars={"strong": strong, "weak": weak, "weak_kinds": WEAK_KINDS, "limit": limit, "question": question.lower()},
     )
     facts = []
     for row in rows:
         label = KIND_LABELS.get(row["kind"], "")
+        # Versions with their product ("CDP 4.0.0"), so another product's version is not read as the main one's.
+        prefix = f"{(product_names or {}).get(row.get('product') or '', '')} ".lstrip()
         parts = []
         seen = set()
         for e in sorted(row["events"], key=lambda e: (_vkey(e["version"]), EVENTS.index(e["event"]) if e["event"] in EVENTS else 9)):
@@ -575,7 +577,7 @@ def timeline_facts(db, question: str, limit: int = 25) -> list[str]:
             if key in seen:
                 continue
             seen.add(key)
-            text = f"{e['event']} in {e['version']}"
+            text = f"{e['event']} in {prefix}{e['version']}"
             if e.get("replaced_by"):
                 text += f" (use {e['replaced_by']} instead)"
             if e.get("note") and e["origin"] == "release-notes":

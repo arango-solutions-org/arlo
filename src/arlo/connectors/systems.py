@@ -8,6 +8,9 @@ longer listed was deleted (or moved out of scope) and is removed from Arlo.
 """
 from __future__ import annotations
 
+import re
+from datetime import datetime, timedelta, timezone
+
 from ..documents import Document
 from .atlassian import AtlassianClient
 from .base import CollectResult, Connector
@@ -69,7 +72,9 @@ class ConfluenceConnector(Connector):
     """
     Pages from Confluence spaces and/or specific pages (optionally with their children).
 
-    Options: spaces [KEY], pages [id], include_children (bool), category, product.
+    Options: spaces [KEY], pages [id], include_children (bool), category, product;
+    filters: title_match (a regular expression the title must match, case-insensitive),
+    modified_within_days (only pages edited in the last N days: the maintained ones).
     """
 
     type_name = "confluence"
@@ -86,6 +91,7 @@ class ConfluenceConnector(Connector):
             if self.opt("include_children"):
                 for child in client.confluence_children(str(page_id)):
                     listing[str(child["id"])] = child
+        listing = {k: p for k, p in listing.items() if self._wanted(p)}
         result = CollectResult(present_ids=set())
         for page_id, page in listing.items():
             doc_id = f"confluence:{page_id}"
@@ -112,6 +118,18 @@ class ConfluenceConnector(Connector):
                 )
             )
         return result
+
+    def _wanted(self, page: dict) -> bool:
+        pattern = self.opt("title_match")
+        if pattern and not re.search(pattern, page.get("title") or "", re.I):
+            return False
+        days = self.opt("modified_within_days")
+        if days:
+            edited = (page.get("version") or {}).get("createdAt", "")[:10]
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).date().isoformat()
+            if not edited or edited < cutoff:
+                return False
+        return True
 
 
 class DriveConnector(Connector):

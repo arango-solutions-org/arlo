@@ -9,7 +9,7 @@
 <body>
 <header class="top">
   <h1>Arlo <span>Admin</span></h1>
-  <nav><a href="ask">Ask Arlo</a><a href="./">Chat</a><a href="api/docs">API</a></nav>
+  <nav><a href="./">Ask Arlo</a><a href="api/docs">API</a></nav>
 </header>
 <main>
   <section class="panel">
@@ -56,7 +56,7 @@
 
   <section class="panel">
     <h2>Source registry</h2>
-    <p class="small muted">Only enabled sources are synced. Edit <code>config/sources.yaml</code> to add sources or change their settings.</p>
+    <p class="small muted">Only enabled sources are synced. Sources of type <b>mcp</b> are live: Arlo asks them at question time (only their read-only tools) and loads nothing from them. On/off is saved in the database, so it survives a redeploy. Edit <code>config/sources.yaml</code> to add sources or change their settings.</p>
     <table><thead><tr><th>On</th><th>Source</th><th>Type</th><th>Owner</th><th>Schedule</th><th>Docs</th><th>Last sync</th></tr></thead><tbody id="sources"></tbody></table>
   </section>
 
@@ -75,8 +75,15 @@
 const $ = id => document.getElementById(id);
 function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
 function when(s) { return s ? esc(s.replace("T", " ").slice(0, 16)) : ""; }
+// On the platform, a 401 means the platform session has expired (the gateway, not Arlo, answers it):
+// sign in again on Arlo's sign-in page (deploy/login), which comes back to this page.
+function signIn() {
+  const m = location.pathname.match(/^\/_service\/uds\/_db\/([^/]+)\//);
+  if (m) location.href = `/_db/${m[1]}/arlo/?next=` + encodeURIComponent(location.pathname + location.search);
+}
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
+  if (res.status === 401) { signIn(); throw new Error("Signing in again…"); }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || body.detail || res.statusText);
   return body;
@@ -108,11 +115,17 @@ async function loadStatus() {
 async function loadSources() {
   const sources = await api("api/admin/sources");
   $("sync-source").innerHTML = `<option value="">All enabled sources</option>` +
-    sources.filter(s => s.enabled).map(s => `<option>${esc(s.name)}</option>`).join("");
+    sources.filter(s => s.enabled && s.type !== "mcp").map(s => `<option>${esc(s.name)}</option>`).join("");
+  // A live (mcp) source: how it connects, its tools, and whether its settings are there.
+  const live = l => `<div class="small muted">Connects to: <code>${esc(l.connection)}</code>${
+      l.tools.length ? ` · tools: ${l.tools.map(esc).join(", ")}` : " · tools: every read-only tool"}</div>${
+      l.use_for ? `<div class="small muted">Answers: ${esc(l.use_for)}</div>` : ""}${
+      l.ready ? "" : `<div class="small"><span class="chip bad">missing setting${l.missing.length > 1 ? "s" : ""}: ${l.missing.map(esc).join(", ")}</span></div>`}`;
   $("sources").innerHTML = sources.map(s => `<tr>
     <td><input type="checkbox" data-src="${esc(s.name)}" ${s.enabled ? "checked" : ""}></td>
-    <td><b>${esc(s.name)}</b>${s.internal ? ' <span class="chip warn">internal</span>' : ""}<div class="small muted">${esc(s.description)}</div></td>
-    <td>${esc(s.type)}</td><td>${esc(s.owner)}</td><td>${esc(s.schedule)}</td><td>${s.documents}</td><td class="small">${when(s.last_sync)}</td></tr>`).join("");
+    <td><b>${esc(s.name)}</b>${s.internal ? ' <span class="chip warn">internal</span>' : ""}<div class="small muted">${esc(s.description)}</div>${s.live ? live(s.live) : ""}</td>
+    <td>${s.type === "mcp" ? "<b>MCP</b>" : esc(s.type)}</td><td>${esc(s.owner)}</td><td>${esc(s.schedule)}</td>
+    <td>${s.type === "mcp" ? "–" : s.documents}</td><td class="small">${s.type === "mcp" ? "live" : when(s.last_sync)}</td></tr>`).join("");
   document.querySelectorAll("[data-src]").forEach(cb => cb.onchange = async () => {
     try { await post(`api/admin/sources/${encodeURIComponent(cb.dataset.src)}/enabled`, { enabled: cb.checked }); loadSources(); }
     catch (e) { alert(e.message); cb.checked = !cb.checked; }

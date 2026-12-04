@@ -7,6 +7,8 @@ handed to the LLM with the question (QueryService.prepare), like timeline_facts(
                     "when was 3.12.4 released?"
   range_facts       "what changed between 3.11 and 3.12?", "... between 3.10.3 and 3.12.14?"
   capability_facts  "how many capabilities does CDP have?", "which capabilities does ArangoDB have?"
+  scope_facts       a version scope from understand.py: "what does 3.12 have that no previous version
+                    had?", "what is on the roadmap?", "what changed since 3.10?"
 """
 from __future__ import annotations
 
@@ -243,4 +245,111 @@ def marker_facts(corpus_dir, question: str, limit: int = 15) -> list[str]:
             facts.append(f"Docs: {r['event']} in v{version}: {r['heading']} ({r['title']}): {r['text']}")
             if len(facts) >= limit:
                 return facts
+    return facts
+
+
+# ---------------------------------------------------------------------------- version scopes
+NEW_SINCE_QUERY = """
+FOR v IN arlo_versions
+  FILTER v.product == @product AND v.line == @anchor
+  FOR f, e IN 1 INBOUND v arlo_feature_events
+    FILTER e.event == 'introduced'
+    LET before = FIRST(FOR v2 IN 1 OUTBOUND f arlo_feature_events
+                         FILTER v2.product == @product AND v2.line IN @previous LIMIT 1 RETURN 1)
+    FILTER before == null
+    COLLECT name = f.name, kind = f.kind INTO first = v.name
+    RETURN {event: 'introduced', name, kind, version: MIN(first)}
+"""
+LINES_QUERY = """
+FOR v IN arlo_versions
+  FILTER v.product == @product AND v.line IN @lines
+  FOR f, e IN 1 INBOUND v arlo_feature_events
+    RETURN {event: e.event, name: f.name, kind: f.kind, version: v.name, order: v.order, note: e.note}
+"""
+
+
+def _kind_rank(question: str):
+    """Kinds the question names first ("functions" -> aql_function), then the notable ones."""
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    words |= {w[:-1] for w in words if w.endswith("s")}
+
+    def rank(kind: str) -> int:
+        parts = set((kind or "").split("_"))
+        if parts & words:
+            return 0
+        return 1 if kind in NOTABLE_KINDS else 2
+
+    return rank
+
+
+def mentioned_in(text: str):
+    """A test "does this earlier documentation mention the item?" (text: lowercase)."""
+
+    def seen(name: str) -> bool:
+        name = (name or "").strip().lower()
+        if len(name.rstrip("()")) < 3:
+            return True  # too short to tell (and usually not a real item)
+        if name.endswith("()"):
+            return name[:-1] in text  # "random(" for RANDOM()
+        if name not in text:  # the quick test first: most items are not there at all
+            return False
+        return re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text) is not None
+
+    return seen
+
+
+def scope_facts(db, question: str, u, product_name: str, limit: int = 60, seen_before=None) -> list[str]:
+    """
+    Timeline facts for a version scope (understand.Understanding): what the anchor line
+    introduced that no earlier line had (scope "previous"), or the changes recorded for the
+    scope's lines (future, since, range, exact). [] when the scope names no lines.
+    """
+    if not u.product or u.scope == "none":
+        return []
+    if u.scope in ("exact", "current", "all") and u.intent not in ("changes", "roadmap"):
+        return []  # a question about one version's docs ("how do I ... in 3.10?") needs no change list
+    rank = _kind_rank(question)
+    if u.scope == "previous" and u.anchor:
+        rows = list(db.aql.execute(NEW_SINCE_QUERY, bind_vars={
+            "product": u.product, "anchor": u.anchor, "previous": u.lines}))
+        if seen_before:  # the timeline may lack an item's early history: earlier docs that name it settle it
+            rows = [r for r in rows if not seen_before(r["name"])]
+        head = (f"Feature timeline, {product_name} {u.anchor} compared with every earlier release line "
+                f"({u.lines[0]} to {u.lines[-1]}): " if u.lines else
+                f"Feature timeline, {product_name} {u.anchor} (no earlier release lines recorded): ")
+        if not rows:
+            return [head + "nothing recorded as introduced in it that no earlier line had."]
+        counts: dict[str, int] = {}
+        for r in rows:
+            counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+        rows.sort(key=lambda r: (rank(r["kind"]), r["kind"] or "", r["name"]))
+        facts = [head + f"{len(rows)} items introduced in {u.anchor} that no earlier line has (no timeline record, "
+                 + ("not named in earlier documentation" if seen_before else "") + "; "
+                 + ", ".join(f"{n} {k}" for k, n in sorted(counts.items(), key=lambda x: -x[1])) + ")."]
+        facts += [f"new in {r['version']} ({r['kind']}): {r['name']}" for r in rows[:limit]]
+        if len(rows) > limit:
+            facts.append(f"... and {len(rows) - limit} more.")
+        return facts
+    if not u.lines:
+        return []
+    rows = list(db.aql.execute(LINES_QUERY, bind_vars={"product": u.product, "lines": u.lines}))
+    label = {"future": "unreleased (planned) lines", "since": f"lines after {u.anchor} up to the current release",
+             "range": f"lines after {u.anchor} up to and including {u.end}"}.get(u.scope, "line(s)")
+    head = f"Feature timeline, {product_name} {label} ({', '.join(u.lines)}): "
+    if not rows:
+        return [head + "no recorded changes."]
+    counts = {}
+    for r in rows:
+        counts[r["event"]] = counts.get(r["event"], 0) + 1
+    seen, notable = set(), []
+    for r in sorted(rows, key=lambda r: (rank(r["kind"]), r["order"] or 0, r["name"])):
+        if (r["name"], r["event"]) not in seen and rank(r["kind"]) < 2:
+            seen.add((r["name"], r["event"]))
+            text = f"{r['event']} in {r['version']}: {r['name']}"
+            if r.get("note"):
+                text += f" - {r['note'][:140]}"
+            notable.append(text)
+    facts = [head + ", ".join(f"{n} {e}" for e, n in sorted(counts.items(), key=lambda x: -x[1]))
+             + f" ({len(rows)} recorded changes)."]
+    facts += notable[:limit]
     return facts

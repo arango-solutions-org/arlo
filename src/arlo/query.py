@@ -10,6 +10,10 @@ For each question it:
      so "why does X fail on 3.12?" gets "it was removed in Y; use Z";
   3. asks the CDP retriever (GraphRAG), streaming or not;
   4. maps the citations back to Arlo's documents, with version and last-updated date.
+
+Questions that only a live system can answer ("how many Jira bugs were opened in November?")
+go to the live sources (registry type mcp, live.py) the understanding step picks; when the
+documents cannot help, their findings are the answer and the knowledge graph is not asked.
 """
 from __future__ import annotations
 
@@ -23,13 +27,21 @@ from .cdp import Platform
 from .documents import version_key
 from .settings import Settings, get_settings
 from .store import get_db, key_for
-from .facts import capability_facts, marker_facts, range_facts, release_facts
+from .facts import capability_facts, marker_facts, range_facts, release_facts, scope_facts
 from .timeline import timeline_facts
 
 # ArangoDB versions: 2.x, 3.x, 4.x (so "GPT-5.4" or "1.5 GB" are not taken for versions).
 VERSION_RE = re.compile(r"(?<![\w.-])(?:v(?:ersion)?\s*)?([234])\.(\d{1,2}|x)(?:\.(\d{1,2}))?\b", re.I)
 # Questions about the managed cloud platform go to the `amp` category (it has no version number).
+# "the current stable version", "latest release", ...: the latest stable release, by name.
+LATEST_RE = re.compile(
+    r"\b(?:(?:current|latest|newest|most\s+recent)(?:\s+stable)?|(?<=\bthe\s)stable)\s+(?:(?:arangodb|arango)\s+)?(?:version|release)\b"
+    r"(?!\s*\()",
+    re.I,
+)
 AMP_RE = re.compile(r"(?:\bAMP\b)|(?i:\barango\s+managed\s+platform\b|\bmanaged\s+platform\b|\boasis\b|\barangograph\b)")
+# The retriever's answer when its search finds nothing (it then ignores the live facts it was given).
+NO_DATA_RE = re.compile(r"^\s*No relevant (?:data|information|context) (?:was )?found", re.I)
 URL_RE = re.compile(r"https?://[^\s\)\]\"'<>]+")
 FILE_RE = re.compile(r"[a-z0-9-]+-[0-9a-f]{10}\.md")
 DOC_LINK_RE = re.compile(r"/doc/([0-9a-f]{40})")
@@ -88,6 +100,8 @@ class Route:
     partition_ids: list[str] | None
     mode: str
     reason: str
+    live: list[str] = field(default_factory=list)  # live sources to ask (registry type mcp)
+    live_only: bool = False  # the documents cannot help: the live findings are the answer
 
 
 @dataclass
@@ -96,6 +110,8 @@ class VersionChoice:
     used: list[str] = field(default_factory=list)  # versions whose docs are searched
     default: bool = False  # no version named: the latest stable release is used
     missing: list[str] = field(default_factory=list)  # asked, but no docs loaded for it
+    notes: list[str] = field(default_factory=list)  # the version scope, for the model (apply_scope)
+    understanding: dict = field(default_factory=dict)  # understand.Understanding, for the UI and logs
 
 
 class QueryService:
@@ -168,10 +184,106 @@ class QueryService:
             if not latest:
                 released = [v for v in versions if not v.endswith("x")]
                 latest = max(released, key=_version_key) if released else ""
+            product, current = self.current_release()
+            if current in versions:  # its documentation is loaded: the default for questions without a version
+                latest = current
             return {"categories": categories, "spans": spans, "latest": latest,
+                    "current": current or latest, "product": product,
                     "versions": {k: sorted(v) for k, v in versions.items()}}
 
         return self._cached("versions", 60, compute)
+
+    def catalogs(self) -> dict:
+        """The products in sources.yaml (the first is the main one), each with its release lines in order."""
+        from .registry import load_registry
+        from .versions import load_catalogs
+
+        return self._cached("catalogs", 60, lambda: load_catalogs(
+            self.db, load_registry(self.settings.sources_file).products))
+
+    def current_release(self) -> tuple[str, str]:
+        """
+        (name, release line) of the main product's current stable release: the `current` setting,
+        or with "auto" the newest released line in the release history. ("", "") when unknown.
+        """
+        catalogs = self.catalogs()
+        if not catalogs:
+            return "", ""
+        main = next(iter(catalogs.values()))
+        return main.product.name, main.current
+
+    def earlier_docs(self, product: str, lines: list[str]):
+        """mentioned_in() over the local documentation of these release lines (None: none on disk)."""
+        from .corpus import Corpus
+        from .facts import mentioned_in
+
+        def compute():
+            corpus = Corpus(self.settings.corpus_dir)
+            wanted = set(lines)
+            parts = []
+            for doc_id, meta in corpus.documents.items():
+                if meta.get("product") == product and meta.get("version") in wanted:
+                    try:
+                        parts.append(corpus.read_text(doc_id).lower())
+                    except OSError:
+                        pass
+            return mentioned_in("\n".join(parts)) if parts else None
+
+        key = f"earlier:{product}:{','.join(lines)}"
+        seen = self._cached(key, 600, compute)
+        if seen is None:  # nothing on disk yet (still being restored): ask again next time
+            with self._lock:
+                self._cache.pop(key, None)
+        return seen
+
+    def live_sources(self) -> list:
+        """The enabled live sources (type mcp), with on/off from the admin page."""
+        from .registry import load_registry
+
+        def compute():
+            try:
+                db = self.db
+            except Exception:  # noqa: BLE001 - the file still answers
+                db = None
+            return load_registry(self.settings.sources_file, db).live()
+
+        return self._cached("live_sources", 60, compute)
+
+    def understand(self, question: str):
+        from .understand import understand
+
+        return understand(question, self.catalogs(), self.settings, live=self.live_sources())
+
+    def apply_scope(self, choice: VersionChoice, u, version: str | None) -> None:
+        """The understood version scope: which versions' docs to search, and what to tell the model."""
+        choice.understanding = u.as_dict()
+        catalogs = self.catalogs()
+        catalog = catalogs.get(u.product)
+        if not catalog:
+            return
+        name = catalog.product.name
+        main = u.product == next(iter(catalogs))
+        docs = set(self.version_map()["versions"]) if main else set()
+        span = f"{u.lines[0]} to {u.lines[-1]}" if len(u.lines) > 1 else (u.lines[0] if u.lines else "")
+        if u.scope == "previous" and u.anchor:
+            choice.notes.append(f"The question compares {name} {u.anchor} with all earlier release lines"
+                                + (f" ({span})." if span else " (none recorded)."))
+        elif u.scope == "future":
+            choice.notes.append(
+                f"The question is about unreleased {name} versions (the roadmap): "
+                + (", ".join(u.lines) if u.lines else "none recorded")
+                + f". The current release is {catalog.current}. Present planned work as plans, not commitments.")
+        elif u.scope in ("since", "range") and u.lines:
+            choice.notes.append(f"The question covers {name} release lines {span}.")
+        if version or not docs:
+            return  # a version picked in the UI wins; other products' docs are not per version
+        wanted = {"previous": [u.anchor], "future": u.lines, "since": [u.anchor, catalog.current],
+                  "range": [u.anchor, u.end], "current": [catalog.current]}.get(u.scope, [])
+        add = [v for v in wanted if v and v in docs and v not in choice.used]
+        if add:
+            if choice.default:
+                choice.used, choice.default = [], False
+            choice.used += add
 
     # ------------------------------------------------------------------ version handling
     def choose_versions(self, question: str, version: str | None = None) -> VersionChoice:
@@ -209,6 +321,9 @@ class QueryService:
     def instructions(self, choice: VersionChoice, facts: list[str], extra: str = "", question: str = "") -> str:
         from .facts import products_in
 
+        vm = self.version_map()
+        product, current = vm.get("product", ""), vm.get("current", "")
+
         if choice.default and products_in(question) == ["cdp"]:
             rule = (
                 "The question is about the Arango Contextual Data Platform (CDP). Its releases (such as 4.3.0) are "
@@ -217,11 +332,17 @@ class QueryService:
             )
         elif choice.default and choice.used:
             rule = (
-                f"No version was named, so answer for the latest stable release, ArangoDB {choice.used[0]}. "
-                "Mention it when behaviour differs in other versions."
+                f"No version was named, so answer for the latest stable release, {product + ' ' if product else ''}"
+                f"{choice.used[0]}. Mention it when behaviour differs in other versions."
             )
         elif choice.used:
             rule = f"The question is about version {', '.join(choice.used)}. Prefer sources for that version."
+            if current:
+                rule += f" The current stable release of {product or 'the product'} is {current}."
+                catalog = next(iter(self.catalogs().values()), None)
+                unreleased = [v for v in choice.used if catalog and catalog.is_future(v)]
+                if unreleased:
+                    rule += f" {', '.join(unreleased)} {'is' if len(unreleased) == 1 else 'are'} in development (planned, not released)."
             if choice.missing:
                 rule += (
                     f" Arlo has no full documentation for {', '.join(choice.missing)}; rely on the release notes "
@@ -229,6 +350,8 @@ class QueryService:
                 )
         else:
             rule = "Answer for the latest release unless the question names a version."
+        if choice.notes:
+            rule += " " + " ".join(choice.notes)
         text = BASE_INSTRUCTIONS.format(version_rule=rule)
         if facts:
             text += ("\n\nFacts from Arlo's feature timeline, release history and capability graph (built from release notes, "
@@ -278,13 +401,38 @@ class QueryService:
         ids = [p for c in categories for p in parts.get(c, [])]
         return Route(categories, ids or None, mode or self.settings.query_mode, reason)
 
+    def resolve_latest(self, question: str) -> str:
+        """
+        Name the latest stable release where the question only describes it ("what changed between
+        4.x and the current stable version?" -> "... the current stable version (3.12)"), so the
+        version choice, the feature-timeline facts and the model all see the version itself.
+        CDP questions keep their wording: CDP releases are numbered separately.
+        """
+        from .facts import products_in
+
+        current = self.version_map().get("current")
+        if not current or products_in(question) == ["cdp"]:
+            return question
+        return LATEST_RE.sub(lambda m: f"{m.group(0)} ({current})", question, count=1)
+
     def prepare(self, question: str, version: str | None, mode: str | None = None):
+        question = self.resolve_latest(question)
+        u = self.understand(question)
         choice = self.choose_versions(question, version)
-        facts = timeline_facts(self.db, question)
+        self.apply_scope(choice, u, version)
+        names = {key: c.product.short for key, c in self.catalogs().items()}
+        facts = timeline_facts(self.db, question, product_names=names)
         for extra in (release_facts, range_facts, capability_facts):
             try:
                 facts += extra(self.db, question)
             except Exception:  # a fact source must never break answering
+                pass
+        catalog = self.catalogs().get(u.product)
+        if catalog and not (u.scope == "range" and any(f.startswith("Feature timeline,") for f in facts)):
+            try:
+                seen = self.earlier_docs(u.product, u.lines) if u.scope == "previous" else None
+                facts += scope_facts(self.db, question, u, catalog.product.name, seen_before=seen)
+            except Exception:
                 pass
         try:
             facts += marker_facts(self.settings.corpus_dir, question)
@@ -293,24 +441,72 @@ class QueryService:
         route = self.route(question, choice, mode)
         if route.categories == ["amp"]:
             choice = VersionChoice()  # the managed platform has no ArangoDB version of its own
-        return choice, facts, route
+        route.live = u.live_sources()
+        route.live_only = bool(route.live) and u.docs < 0.5
+        if route.live:
+            route.reason = f"live: {', '.join(route.live)}" + ("" if route.live_only else f"; {route.reason}")
+        return question, choice, facts, route
+
+    def live_labels(self, names: list[str]) -> list[str]:
+        labels = {s.name: s.options.get("label") or s.name for s in self.live_sources()}
+        return [labels.get(n, n) for n in names]
+
+    def investigate(self, question: str, route: Route):
+        """Ask the live sources the route names (live.py)."""
+        from .live import investigate
+
+        sources = [s for s in self.live_sources() if s.name in route.live]
+        return investigate(question, sources, self.settings, answer_alone=route.live_only)
+
+    @staticmethod
+    def live_extra(findings) -> str:
+        """The live findings, for the documents' answer."""
+        if not findings or not findings.answer:
+            return ""
+        return ("Live data from company systems (Jira and others), fetched for this question just now. It is "
+                "authoritative for counts, statuses and people; state it exactly, keep its search (JQL) and links, and "
+                "cite it as \"live Jira data\":\n" + findings.answer)
+
+    @staticmethod
+    def live_failed(findings, route: Route) -> str:
+        reason = findings.error or "no answer"
+        return (f"Arlo could not get an answer from {', '.join(route.live)}: {reason}\n\n"
+                "The question needs live data that the documentation does not hold.")
 
     def ask(self, question: str, version: str | None = None, mode: str | None = None, style: str = "") -> dict:
         question = question.strip()
         if not question:
             raise ValueError("Empty question")
-        choice, facts, route = self.prepare(question, version, mode)
-        answer = self.platform.ask(question, route.mode, self.instructions(choice, facts, style, question), route.partition_ids)
-        return self._finish(question, answer["answer"], answer["metadata"], answer["run_id"], choice, facts, route)
+        original = question
+        question, choice, facts, route = self.prepare(question, version, mode)
+        findings = self.investigate(original, route) if route.live else None
+        if route.live_only:
+            text = findings.answer or self.live_failed(findings, route)
+            return self._finish(original, text, None, None, choice, facts, route, findings)
+        extra = "\n\n".join(x for x in (style, self.live_extra(findings)) if x)
+        answer = self.platform.ask(question, route.mode, self.instructions(choice, facts, extra, question), route.partition_ids)
+        return self._finish(original, answer["answer"], answer["metadata"], answer["run_id"], choice, facts, route, findings)
 
     def ask_stream(self, question: str, version: str | None = None, mode: str | None = None, style: str = "") -> Iterator[dict]:
         question = question.strip()
         if not question:
             raise ValueError("Empty question")
-        choice, facts, route = self.prepare(question, version, mode)
-        yield {"type": "context", "version": choice.__dict__, "timeline": facts, "route": route.__dict__ | {"partition_ids": None}}
+        original = question
+        question, choice, facts, route = self.prepare(question, version, mode)
+        yield {"type": "context", "version": {} if route.live_only else choice.__dict__,
+               "timeline": [] if route.live_only else facts, "route": route.__dict__ | {"partition_ids": None}}
+        findings = None
+        if route.live:
+            yield {"type": "progress", "text": f"Asking {', '.join(self.live_labels(route.live))}…"}
+            findings = self.investigate(original, route)
+        if route.live_only:
+            text = findings.answer or self.live_failed(findings, route)
+            yield {"type": "delta", "text": text}
+            yield {"type": "final", **self._finish(original, text, None, None, choice, facts, route, findings)}
+            return
+        extra = "\n\n".join(x for x in (style, self.live_extra(findings)) if x)
         text = ""
-        for chunk in self.platform.ask_stream(question, route.mode, self.instructions(choice, facts, style, question), route.partition_ids):
+        for chunk in self.platform.ask_stream(question, route.mode, self.instructions(choice, facts, extra, question), route.partition_ids):
             if "delta" in chunk:
                 text += chunk["delta"]
                 yield {"type": "delta", "text": chunk["delta"]}
@@ -318,15 +514,23 @@ class QueryService:
                 yield {"type": "progress", "text": chunk["progress"]}
             elif "final" in chunk:
                 final = chunk["final"] or text
-                yield {"type": "final", **self._finish(question, final, chunk.get("metadata"), chunk.get("run_id"), choice, facts, route)}
+                yield {"type": "final", **self._finish(original, final, chunk.get("metadata"), chunk.get("run_id"), choice, facts, route, findings)}
 
-    def _finish(self, question, answer, metadata, run_id, choice: VersionChoice, facts, route: Route) -> dict:
+    def _finish(self, question, answer, metadata, run_id, choice: VersionChoice, facts, route: Route, findings=None) -> dict:
+        docs_found = not route.live_only
+        if findings and findings.answer and NO_DATA_RE.match(answer or ""):
+            answer, docs_found = findings.answer, False  # the documents found nothing: the live answer stands alone
+        docs = self.sources_for(answer, metadata, question) if docs_found else []
+        live = findings.sources if findings else []
         return {
             "question": question,
             "answer": answer,
-            "sources": self.sources_for(answer, metadata, question),
-            "version": choice.__dict__,
-            "timeline": facts,
+            "sources": live + docs,
+            "live": {"sources": self.live_labels(route.live), "calls": findings.calls, "error": findings.error}
+                    if findings else None,
+            # an answer from live data alone: no documentation version or release facts behind it
+            "version": choice.__dict__ if docs_found or not findings else {},
+            "timeline": facts if docs_found or not findings else [],
             "mode": route.mode,
             "categories": route.categories,
             "route": route.reason,

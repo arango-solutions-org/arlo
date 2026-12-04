@@ -63,7 +63,7 @@ def collect(
 ) -> list[ChangeSet]:
     """Run the connectors and update the corpus. Returns one ChangeSet per source."""
     results = []
-    sources = [s for s in registry.enabled() if not only or s.name in only]
+    sources = [s for s in registry.ingested() if not only or s.name in only]  # live (mcp) sources are not collected
     if only:
         unknown = set(only) - {s.name for s in registry.sources}
         if unknown:
@@ -190,7 +190,7 @@ def run_sync(
 ) -> dict:
     """The whole sync, as `arlo sync` and the admin page's Sync now run it."""
     settings = settings or get_settings()
-    registry = load_registry(settings.sources_file)
+    registry = load_registry(settings.sources_file, _try_db(settings, lambda _m: None))  # with on/off from the admin page
     run = {
         "_key": uuid.uuid4().hex[:16],
         "trigger": trigger,

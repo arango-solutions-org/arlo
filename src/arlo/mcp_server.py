@@ -36,7 +36,8 @@ mcp = MCPServer(
     instructions=(
         "Arlo answers questions about ArangoDB (AQL, graphs, search, deployment, APIs, drivers) and the Arango "
         "Contextual Data Platform (AI Suite, AutoGraph, AutoRAG ...), from the official documentation, release notes, "
-        "internal documents and the roadmap, using GraphRAG on CDP. Use search_arango_docs for questions; it knows "
+        "internal documents and the roadmap, using GraphRAG on CDP, and from live Jira data (bug counts, issue status, "
+        "what a project or person works on). Use search_arango_docs for questions; it knows "
         "which version introduced, deprecated or removed a feature. Pass `version` when the user names one. "
         "Roadmap content is a plan, not a commitment. Cite the sources it returns."
     ),

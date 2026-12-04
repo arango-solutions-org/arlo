@@ -2,6 +2,28 @@
 # Edited by hand or from the admin page. See README.md for the options of each type.
 
 # ---------------------------------------------------------------------------
+# Products: what Arlo answers about. The first one is the main product: its current
+# release is what "the current stable version" / "the latest release" means in a question.
+#
+# name:     how answers name the product
+# current:  its current stable release line. "auto" (default): the newest released line in
+#           Arlo's release history (arlo_versions, kept up to date by `arlo timeline`); a
+#           value such as "3.12" pins it. Lines after it are the future ones (unreleased, roadmap).
+# version_order: how release lines sort, for "previous versions", "future versions", ranges:
+#           numeric_sequential (default: 3.9 < 3.12 < 4.0), alpha_sequential (by name),
+#           arbitrary (the order of `versions:`, a list oldest first; others by release date)
+# ---------------------------------------------------------------------------
+products:
+  arangodb:
+    name: ArangoDB
+    current: auto
+    version_order: numeric_sequential
+  cdp:
+    name: Arango Contextual Data Platform (CDP)
+    current: auto
+    version_order: numeric_sequential
+
+# ---------------------------------------------------------------------------
 # Categories: one per product/version. Each becomes an AutoGraph category
 # (a corpus module), so questions about one version can be limited to it.
 # Names: letters and digits only.
@@ -13,37 +35,52 @@
 # ---------------------------------------------------------------------------
 categories:
   arangodb312:
+    label: ArangoDB 3.12 public docs
     description: ArangoDB 3.12, the current stable release
     strategy: FullGraphRAG
     entity_types: docs
   arangodb4x:
+    label: ArangoDB 4.x public docs (in development)
     description: ArangoDB 4.x, in development (planned)
     strategy: VectorRAG
   arangodb311:
+    label: ArangoDB 3.11 public docs
     description: ArangoDB 3.11 (OEM LTS)
     strategy: VectorRAG
   arangodb310:
+    label: ArangoDB 3.10 public docs
     description: ArangoDB 3.10 (deprecated)
     strategy: VectorRAG
   arangodbhistory:
+    label: ArangoDB 3.0–3.9 release notes
     description: Release notes of ArangoDB 3.0 - 3.9 (versions without their own docs)
     strategy: VectorRAG
   cdp:
+    label: Arango CDP public docs
     description: Arango Contextual Data Platform (AI Suite, AutoGraph, AutoRAG, ...)
     strategy: FullGraphRAG
     entity_types: docs
   ecosystem:
+    label: Drivers, SDKs and integrations docs
     description: Drivers, SDKs, integrations, MCP server
     strategy: FullGraphRAG
     entity_types: docs
   amp:
+    label: Arango Managed Platform docs
     description: Arango Managed Platform (cloud)
     strategy: VectorRAG
   internal:
+    label: Internal documents
     description: Internal documents (drop folder, uploads, curated links)
     strategy: FullGraphRAG
     entity_types: docs
+  productplans:
+    label: Product plans and releases (Confluence)
+    description: Internal Confluence pages on product vision, priorities, feature requests and releases
+    strategy: FullGraphRAG
+    entity_types: docs
   roadmap:
+    label: Roadmap (Jira / Confluence)
     description: Planned features from Jira / Confluence
     strategy: FullGraphRAG
     entity_types: roadmap
@@ -152,6 +189,69 @@ sources:
     pages: []          # page IDs; add include_children: true to take their child pages too
     category: internal
     product: internal
+
+  - name: confluence-product-plans
+    type: confluence
+    enabled: true
+    internal: true
+    owner: Stephen
+    schedule: weekly
+    description: Product vision, priorities, feature requests and releases (needs ATLASSIAN_* settings)
+    spaces: [TUP]
+    category: productplans
+    product: internal
+
+  - name: confluence-release-pages
+    type: confluence
+    enabled: true
+    internal: true
+    owner: Stephen
+    schedule: weekly
+    description: Release sign-offs, the releases overview and release flows, edited in the last year
+    spaces: [AQA]
+    title_match: "^(Release Sign-Off|Releases? (Overview|Categories|Tracker)|.*release flow)"  # not the Release Tests logs
+    modified_within_days: 365
+    category: productplans
+    product: internal
+
+  # --- Live sources (type mcp): asked at question time, never loaded -------------
+  # Arlo routes a question to one when the understanding step (understand.py) judges that
+  # the question needs it (`use_for`; `keywords` when the Decisions API is unavailable).
+  # Only read-only tools are used. `auth` names environment variables, never secrets.
+  #   url: <MCP endpoint>      a remote MCP server (streamable HTTP)
+  #     auth: {type: basic, username_env: X, password_env: Y} | {type: bearer, token_env: Z}
+  #     headers_env: {Header-Name: ENV_VAR}     tools: [allowed tool names]   instructions: notes for the model
+  #   builtin: jira            Arlo's own Jira tools (Jira REST API, ATLASSIAN_* login)
+
+  - name: jira-live
+    type: mcp
+    enabled: true
+    internal: true
+    owner: Stephen
+    schedule: live
+    label: Jira
+    description: Jira issues, live (all projects the Atlassian login can see)
+    builtin: jira
+    use_for: Jira issues - bugs, tickets, epics, tasks; counts of issues opened, closed or resolved in a period;
+      issue status, priority, assignee, reporter and fix versions; what a project or person is working on; a specific
+      issue key such as BTS-1234
+    keywords: ['jira', 'bugs?', 'tickets?', 'issues? (?:opened|created|closed|resolved|filed)', '(?-i:[A-Z][A-Z0-9]+-\d{2,})', 'JQL']
+
+  - name: atlassian-rovo-mcp
+    type: mcp
+    enabled: false
+    internal: true
+    owner: Stephen
+    schedule: live
+    label: Atlassian (Rovo MCP)
+    description: Atlassian's own MCP server - Jira, Confluence, people and Teamwork Graph, live
+    url: https://mcp.atlassian.com/v2/mcp
+    # A *scoped* API token (or a service account key) is needed; a classic API token connects but every
+    # Jira/Confluence tool answers "missing the scope claim". Put it in ATLASSIAN_MCP_TOKEN.
+    auth: {type: basic, username_env: ATLASSIAN_EMAIL, password_env: ATLASSIAN_MCP_TOKEN}
+    tools: [searchJiraIssuesUsingJql, getJiraIssue, listJiraIssueComments, searchConfluence, getConfluenceContent, search, getPeopleInfo]
+    instructions: Pass cloudId "arangodb.atlassian.net" to every tool that takes one.
+    use_for: Atlassian Jira and Confluence content and people - issues, pages, who owns or works on something
 
   - name: picked-drive-files
     type: gdrive

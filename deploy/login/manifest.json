@@ -1,0 +1,7 @@
+{
+  "name": "arlo-login",
+  "version": "1.0.0",
+  "description": "Public sign-in page for Arlo on the data platform: logs in through the platform and opens Arlo.",
+  "engines": { "arangodb": "^3.11.0" },
+  "main": "index.js"
+}

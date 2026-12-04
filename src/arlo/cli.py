@@ -13,7 +13,8 @@ The `arlo` command.
     arlo setup-user [--write-env]                    create Arlo's own database user (administrator login)
     arlo serve [--host H] [--port P]                 query service + UI + admin page
     arlo mcp                                         MCP server (stdio) for Claude
-    arlo recluster PARTITION...                      rebuild communities of partitions that changed a lot
+    arlo recluster PARTITION... | --flagged          rebuild communities of partitions that changed a lot, then mark_updated
+    arlo mark_updated                                clear the platform's "out of date" knowledge graph flag (no import)
     arlo resume                                      finish imports interrupted by a crash
     arlo backup [--out DIR] [--no-corpus]           arangodump the Arlo database (the built graph) to this machine
     arlo teardown [--yes]                            remove everything Arlo created on the platform
@@ -192,10 +193,30 @@ def cmd_mcp(args) -> int:
 
 def cmd_recluster(args) -> int:
     from .cdp import Platform
+    from .store import get_db
 
-    outcome = Platform(log=_err).recluster(args.partitions)
-    _err("Reclustering runs on the platform, one partition at a time, and blocks other changes until done.")
-    return 0 if all(v == "accepted" for v in outcome.values()) else 1
+    platform = Platform(log=_err)
+    db = get_db()
+    if args.flagged:
+        partitions = platform.flagged_partitions(db)
+        _err(f"{len(partitions)} partitions flagged for reclustering; one at a time, waiting for each")
+    elif args.partitions:
+        partitions = args.partitions
+    else:
+        _err("name partitions, or use --flagged")
+        return 2
+    outcome = platform.recluster_and_wait(db, partitions) if partitions else {}
+    done = sum(v == "done" for v in outcome.values())
+    _err(f"reclustered {done}/{len(outcome)}; not done: {[p for p, v in outcome.items() if v != 'done']}")
+    clean = platform.mark_updated(db)
+    return 0 if done == len(outcome) and clean else 1
+
+
+def cmd_mark_updated(args) -> int:
+    from .cdp import Platform
+    from .store import get_db
+
+    return 0 if Platform(log=_err).mark_updated(get_db()) else 1
 
 
 def cmd_resume(args) -> int:
@@ -355,9 +376,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("mcp", help="run the MCP server (stdio)").set_defaults(fn=cmd_mcp)
 
-    p = sub.add_parser("recluster", help="rebuild the communities of partitions")
-    p.add_argument("partitions", nargs="+")
+    p = sub.add_parser("recluster", help="rebuild the communities of partitions, one at a time, waiting for each; then mark_updated")
+    p.add_argument("partitions", nargs="*")
+    p.add_argument("--flagged", action="store_true", help="every partition AutoGraph flags")
     p.set_defaults(fn=cmd_recluster)
+
+    sub.add_parser(
+        "mark_updated", aliases=["mark-updated"],
+        help="clear the platform's \"out of date\" knowledge graph flag where nothing is waiting to import (no tokens)",
+    ).set_defaults(fn=cmd_mark_updated)
 
     sub.add_parser("resume", help="finish interrupted imports").set_defaults(fn=cmd_resume)
     sub.add_parser("deploy-retriever", help="deploy the retriever if missing").set_defaults(fn=cmd_deploy_retriever)

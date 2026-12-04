@@ -131,6 +131,7 @@ def load(
     if dry_run or not plans:
         if not dry_run:
             platform.retriever(deploy=True)
+            summary["marked_updated"] = _mark_updated(platform, db, log)
         return summary
 
     profile_id = platform.ensure_secret_profile()
@@ -320,11 +321,22 @@ def load(
 
     summary["results"] = results
     platform.retriever(deploy=True)
+    summary["marked_updated"] = _mark_updated(platform, db, log)
     if smoke:
         from .smoke import run_smoke_tests
 
         summary["smoke"] = run_smoke_tests(settings=settings, log=log)
     return summary
+
+
+def _mark_updated(platform: Platform, db, log: Log) -> bool:
+    """Leave no "out of date" flag on the platform's knowledge graph card (see Platform.mark_updated)."""
+    log("== knowledge graph status")
+    try:
+        return platform.mark_updated(db)
+    except Exception as exc:  # noqa: BLE001 - a status flag must never fail a load
+        log(f"   ! could not mark the knowledge graph updated: {exc}")
+        return False
 
 
 # A FullGraphRAG partition whose pages give the LLM nothing to link (a single short page, say)
