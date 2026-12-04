@@ -25,7 +25,7 @@
 #   ARLO_SERVICE_NAME=arlo         route: /_service/uds/_db/<ARLO_DB_NAME>/<ARLO_SERVICE_NAME>/
 #   ARLO_SERVICE_ARANGO_URL        the database URL as the service sees it (default: ARANGO_URL)
 #   ARLO_IMAGE_PULL_SECRET         Kubernetes secret for a private registry
-#   ARLO_DB_NAME=arlo, ARLO_PROJECT=arlokb, ARLO_SYNC_SCHEDULE="0 0 * * 6", ARLO_CODE_REF=main
+#   ARLO_DB_NAME=arlo, ARLO_PROJECT=arlokb, ARLO_SYNC_SCHEDULE="0 8 * * 6", ARLO_CODE_REF=main
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -92,7 +92,7 @@ env = {
     "ARLO_DB_NAME": e["DB"],
     "ARLO_PROJECT": e.get("ARLO_PROJECT", "arlokb"),
     "ARLO_PUBLIC_URL": e["ROUTE"],
-    "ARLO_SYNC_SCHEDULE": e.get("ARLO_SYNC_SCHEDULE", "0 0 * * 6"),
+    "ARLO_SYNC_SCHEDULE": e.get("ARLO_SYNC_SCHEDULE", "0 8 * * 6"),
     "ARLO_CODE_REF": e.get("ARLO_CODE_REF", "main"),
     "ARLO_CORPUS_IN_DB": "true",
 }

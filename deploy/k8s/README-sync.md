@@ -4,7 +4,7 @@
 > Container Manager service with the weekly sync built in, and needs no cluster access.
 > This CronJob is for clusters where you have `kubectl` access.
 
-`arlo-sync.yaml` runs `arlo sync` every **Saturday 00:00 UTC** as an ephemeral CronJob.
+`arlo-sync.yaml` runs `arlo sync` every **Saturday 08:00 UTC (midnight Pacific)** as an ephemeral CronJob.
 Each run starts with an empty disk and:
 
 1. fetches the latest Arlo code from GitHub (`ARLO_CODE_REF`, default `main`) and runs it;

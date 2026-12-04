@@ -74,7 +74,7 @@ The image (`Dockerfile`) is built by GitHub Actions on every push to `main` and 
 
 Arlo runs as one long-lived Container Manager service ("bring your own container"), registered as an App:
 the web UI and API under `https://<platform>:8529/_service/uds/_db/arlo/arlo/`, and the **weekly sync built in**
-(Saturday 00:00 UTC). It needs no volume and no Kubernetes access: the corpus state is kept in the `arlo`
+(Saturday 08:00 UTC (midnight Pacific)). It needs no volume and no Kubernetes access: the corpus state is kept in the `arlo`
 database, and each sync runs the latest code from `main`. See **[deploy/byoc/README.md](deploy/byoc/README.md)**:
 
 ```bash
@@ -89,8 +89,8 @@ keeps two syncs (or a sync and an `arlo load`) from overlapping.
 
 | Where | How |
 |---|---|
-| `arlo serve` anywhere | `ARLO_SYNC_SCHEDULE="0 0 * * 6"` (cron syntax, UTC; the image sets this) |
-| a Linux host | cron: `0 0 * * 6 docker run --rm --env-file /path/.env --entrypoint python ghcr.io/arango-solutions-org/arlo -m arlo.bootstrap sync --trigger schedule` |
+| `arlo serve` anywhere | `ARLO_SYNC_SCHEDULE="0 8 * * 6"` (cron syntax, UTC; the image sets this) |
+| a Linux host | cron: `0 8 * * 6 docker run --rm --env-file /path/.env --entrypoint python ghcr.io/arango-solutions-org/arlo -m arlo.bootstrap sync --trigger schedule` |
 | Kubernetes with `kubectl` access | the CronJob in [deploy/k8s/arlo-sync.yaml](deploy/k8s/arlo-sync.yaml) ([guide](deploy/k8s/README-sync.md)) |
 
 A missed scheduled run (the service was down) starts about two minutes after the service is back.

@@ -123,7 +123,7 @@ class Settings:
     corpus_in_db: bool = True
 
     # Weekly sync inside `arlo serve` (scheduler.py), cron syntax in UTC; "" = off.
-    # The image sets "0 0 * * 6" (Saturday 00:00) for the platform's Container Manager.
+    # The image sets "0 8 * * 6" (Saturday 08:00) for the platform's Container Manager.
     sync_schedule: str = ""
 
     # An administrator login, only for what Arlo's own user may not do: creating the database

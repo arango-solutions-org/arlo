@@ -23,7 +23,7 @@ Manager, the platform authenticates every caller before a request reaches Arlo.
 Pages and their scripts use relative paths: on the platform the service is served
 under a path prefix (/_service/uds/_db/arlo/arlo/), forwarded to Arlo's root.
 
-With ARLO_SYNC_SCHEDULE set (the image: Saturday 00:00 UTC) the service also runs
+With ARLO_SYNC_SCHEDULE set (the image: Saturday 08:00 UTC (midnight Pacific)) the service also runs
 the weekly sync (scheduler.py).
 """
 from __future__ import annotations

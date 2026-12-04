@@ -27,11 +27,11 @@ COPY src ./src
 COPY config ./config
 RUN pip install --no-cache-dir --no-deps ".[gdrive]"
 
-# Port 8000 and the weekly sync (Saturday 00:00 UTC) are what the platform's Container
+# Port 8000 and the weekly sync (Saturday 08:00 UTC (midnight Pacific)) are what the platform's Container
 # Manager expects of a long-running service (deploy/byoc/). ARLO_SYNC_SCHEDULE="" turns it off.
 ENV ARLO_DATA_DIR=/data \
     ARLO_SOURCES_FILE=/app/config/sources.yaml \
-    ARLO_SYNC_SCHEDULE="0 0 * * 6" \
+    ARLO_SYNC_SCHEDULE="0 8 * * 6" \
     PYTHONUNBUFFERED=1
 RUN mkdir -p /data && chown arlo:arlo /data
 USER arlo

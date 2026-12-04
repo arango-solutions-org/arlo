@@ -2,7 +2,7 @@
 The weekly sync inside the query service (`arlo serve`), for platforms that run
 long-lived services but no scheduled jobs (the CDP Container Manager).
 
-    ARLO_SYNC_SCHEDULE="0 0 * * 6"     cron syntax, UTC: Saturday 00:00 ("" = off)
+    ARLO_SYNC_SCHEDULE="0 8 * * 6"     cron syntax, UTC: Saturday 08:00 ("" = off)
 
 Each run is `python -m arlo.bootstrap sync --trigger schedule` in a child process:
 the latest code from GitHub (falling back to the service's own), with the corpus

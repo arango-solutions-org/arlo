@@ -7,7 +7,7 @@ Arlo runs as one long-lived service of the platform, registered as an App:
 | Ask Arlo | `https://<platform>:8529/_service/uds/_db/arlo/arlo/` |
 | Admin (sources, sync, review) | `https://<platform>:8529/_service/uds/_db/arlo/arlo/admin` |
 | Apps catalog | **Applications → All apps → Arlo** |
-| Weekly sync | inside the service, Saturday 00:00 UTC (`ARLO_SYNC_SCHEDULE`) |
+| Weekly sync | inside the service, Saturday 08:00 UTC (midnight Pacific) (`ARLO_SYNC_SCHEDULE`) |
 | Claude Code (MCP) | `arlo mcp` on your laptop, pointed at the service (below) |
 
 No volume, no Kubernetes access: the corpus state lives in the `arlo` database, and each
@@ -59,7 +59,7 @@ started; the first page answers about a minute later.
 ## 3. Check it
 
 1. Open `.../_service/uds/_db/arlo/arlo/` (or **Apps → Arlo**) and ask a question.
-2. On the admin page, next to **Sync now**: `Scheduled: 0 0 * * 6 (UTC), next <Saturday>`.
+2. On the admin page, next to **Sync now**: `Scheduled: 0 8 * * 6 (UTC), next <Saturday>`.
 3. After the first Saturday: **Recent runs** on the admin page lists a run with trigger
    `schedule`; its log is in the service's log as lines starting with `sync |`.
 

@@ -1,5 +1,5 @@
 # Arlo's weekly sync as an ephemeral Kubernetes CronJob (Arango's bring-your-own-container
-# environment, or any cluster). Every Saturday 00:00 UTC it:
+# environment, or any cluster). Every Saturday 08:00 UTC (midnight Pacific) it:
 #   - fetches the latest Arlo code from GitHub (ARLO_CODE_REF, default main) and runs it,
 #     falling back to the code in the image if that fails
 #   - restores the corpus state from the `arlo` database (no persistent volume)
@@ -36,7 +36,7 @@ metadata:
   name: arlo-sync
   labels: {app: arlo-sync}
 spec:
-  schedule: "0 0 * * 6"          # Saturday 00:00
+  schedule: "0 8 * * 6"          # Saturday 08:00 UTC (midnight Pacific)
   timeZone: Etc/UTC              # Kubernetes 1.27+
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 3600
