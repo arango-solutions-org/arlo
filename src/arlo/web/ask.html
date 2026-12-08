@@ -9,9 +9,7 @@
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <style>
   body { min-height: 100vh; }
-  .ask-top { display: flex; justify-content: flex-end; gap: 16px; padding: 12px 20px; font-size: 14px; }
-  .ask-top a { color: var(--muted); text-decoration: none; }
-  .ask-top a:hover { color: var(--text); }
+  .ask-top { padding: 12px 20px; }
 
   .landing { display: flex; flex-direction: column; align-items: center; padding: 14vh 16px 0; transition: padding .2s; }
   body.answered .landing { padding-top: 2vh; }
@@ -80,7 +78,8 @@
 </style>
 </head>
 <body>
-<nav class="ask-top"><a href="admin">Admin</a><a href="api/docs">API</a></nav>
+<nav class="ask-top" data-arlo-nav></nav>
+<script src="static/nav.js"></script>
 
 <main class="landing">
   <h1 class="wordmark" id="home" title="New question">Ask <span>Arlo</span></h1>

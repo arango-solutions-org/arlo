@@ -1,0 +1,1 @@
+../src/arlo/web/arlo-mcp-auth.sh

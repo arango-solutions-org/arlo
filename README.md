@@ -106,8 +106,19 @@ database or LLM credentials of its own.
 claude mcp add arlo --env ARLO_API_URL=http://127.0.0.1:8080 -- /path/to/arlo/.venv/bin/arlo mcp
 ```
 
-**Claude Code**, Arlo on the data platform: the platform checks a login on every request; `arlo mcp` logs in with
-the user you give it and renews the token when it expires.
+**Claude Code**, Arlo on the data platform, **direct** (nothing runs on your laptop): the service serves the same
+tools at `/mcp` (MCP streamable HTTP), and `scripts/arlo-mcp-auth.sh` gets Claude Code a platform login token when
+it connects and whenever one expires. See [deploy/byoc/README.md](deploy/byoc/README.md#4-claude-code-mcp).
+
+```bash
+claude mcp add-json arlo --scope user '{"type": "http",
+  "url": "https://<platform>:8529/_service/uds/_db/arlo/arlo/mcp",
+  "headersHelper": "/path/to/arlo/scripts/arlo-mcp-auth.sh"}'
+```
+
+**Claude Code**, Arlo on the data platform, through a local stdio server (~60 MB per open Claude Code session): the
+platform checks a login on every request; `arlo mcp` logs in with the user you give it and renews the token when it
+expires.
 
 ```bash
 claude mcp add arlo \

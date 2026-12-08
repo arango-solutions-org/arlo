@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About Arlo</title>
+<link rel="stylesheet" href="static/style.css">
+<style>
+  main { max-width: 1040px; }
+  .panel > h2 { font-size: 20px; margin-bottom: 4px; }
+  .lede { font-size: 16px; margin-top: 4px; }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin: 14px 0; }
+  .facts div { background: var(--chip); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+  .facts b { display: block; margin-bottom: 2px; }
+  h3 { font-size: 15px; margin: 22px 0 8px; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .diagram { overflow-x: auto; margin: 8px 0 4px; }
+  .diagram svg { display: block; width: 100%; min-width: 760px; height: auto; }
+  svg text { font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: var(--text); }
+  svg .t { font-weight: 600; font-size: 13.5px; }
+  svg .m { fill: var(--muted); font-size: 11.5px; }
+  svg .zone { fill: none; stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 6 4; }
+  svg .zone-label { fill: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  svg .box { fill: var(--panel); stroke: var(--border); stroke-width: 1.5; }
+  svg .box.arlo { stroke: var(--accent); stroke-width: 2; }
+  svg .box.ext { fill: var(--chip); }
+  svg .box.gate { fill: var(--chip); }
+  svg .flow { fill: none; stroke: var(--muted); stroke-width: 1.5; marker-end: url(#arrow); }
+  svg .flow.q { stroke: var(--accent); stroke-width: 2; marker-end: url(#arrow-q); }
+  svg .flow.sync { stroke-dasharray: 5 4; }
+  svg .flow.auth { stroke-dasharray: 2 3; marker-end: none; }
+  svg .num circle { fill: var(--accent); }
+  svg .num text { fill: var(--accent-ink); font-size: 11px; font-weight: 700; text-anchor: middle; }
+  svg .lbl { font-size: 11px; fill: var(--muted); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin: 6px 0 14px; }
+  .legend span::before { content: ""; display: inline-block; width: 26px; height: 0; vertical-align: middle; margin-right: 6px;
+    border-top: 2px solid var(--muted); }
+  .legend .q::before { border-top-color: var(--accent); }
+  .legend .s::before { border-top-style: dashed; }
+  .legend .a::before { border-top-style: dotted; }
+  ol.steps { padding-left: 20px; margin: 0; }
+  ol.steps li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<header class="top"><h1>Arlo <span>about</span></h1><nav data-arlo-nav></nav></header>
+<script src="static/nav.js"></script>
+<main>
+
+<!-- ============================================================== 1. Project -->
+<section class="panel">
+  <h2>Project</h2>
+  <p class="lede">Arlo answers questions about ArangoDB and the Arango Contextual Data Platform, with sources, from
+    the official documentation, release history, internal documents, the roadmap and live Jira.</p>
+  <div class="facts">
+    <div><b>Who it is for</b>Arango employees only, for now: solutions engineers, support, engineering and product.
+      Some sources are internal (Confluence, Jira, Drive), so answers must not be shared outside Arango.</div>
+    <div><b>What it knows that a search does not</b>Which version introduced, deprecated or removed a feature, and what
+      replaced it; exact counts and dates from the release history; live Jira numbers.</div>
+    <div><b>Where to use it</b>The <a href="./">Ask</a> page, Claude Code through <a href="mcp-setup">MCP</a>, or the
+      <a href="api/docs">API</a>. Curators add documents on the <a href="admin">Admin</a> page; nothing is loaded
+      without approval.</div>
+    <div><b>How fresh</b>A weekly sync (Saturday 08:00 UTC) collects every source again and loads only what changed.
+      Jira is asked live, at question time.</div>
+  </div>
+
+  <h3>Data sets collected</h3>
+  <div id="data"><p class="muted small">Loading…</p></div>
+  <h3>Live sources (asked at question time, never loaded)</h3>
+  <div id="tools"><p class="muted small">Loading…</p></div>
+</section>
+
+<!-- ============================================================== 2. Architecture -->
+<section class="panel">
+  <h2>Architecture</h2>
+  <p class="lede">Everything except the model provider and the source systems runs on the Arango platform, in a
+    private bring-your-own-cloud Kubernetes cluster. The platform gateway checks a login on every request before it
+    reaches Arlo.</p>
+
+  <div class="diagram">
+  <svg viewBox="0 0 980 590" role="img" aria-labelledby="arch-title arch-desc">
+    <title id="arch-title">Arlo architecture</title>
+    <desc id="arch-desc">People and Claude Code reach the platform gateway, which checks a login and forwards to the
+      Arlo service. Arlo asks OpenAI's decision model to understand the question, then either asks Jira live through a
+      tool loop or asks the AutoRAG retriever, which searches the knowledge graph in the arlo database and calls
+      OpenAI for embeddings and the answer. The weekly sync collects sources, and AutoGraph builds the knowledge graph
+      with OpenAI.</desc>
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" style="fill: var(--muted)"/></marker>
+      <marker id="arrow-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" style="fill: var(--accent)"/></marker>
+    </defs>
+
+    <!-- zones -->
+    <text class="zone-label" x="16" y="22">People and tools</text>
+    <rect class="zone" x="222" y="30" width="512" height="548" rx="12"/>
+    <text class="zone-label" x="236" y="22">Arango platform · private BYOC Kubernetes cluster</text>
+    <text class="zone-label" x="760" y="22">Outside services</text>
+
+    <!-- people -->
+    <rect class="box" x="16" y="70" width="170" height="64" rx="8"/>
+    <text class="t" x="30" y="96">Browser</text><text class="m" x="30" y="116">Ask, Admin, MCP, About pages</text>
+    <rect class="box" x="16" y="200" width="170" height="64" rx="8"/>
+    <text class="t" x="30" y="226">Claude Code</text><text class="m" x="30" y="246">MCP over HTTP + auth script</text>
+    <rect class="box" x="16" y="330" width="170" height="64" rx="8"/>
+    <text class="t" x="30" y="356">Scripts, other tools</text><text class="m" x="30" y="376">REST API (/api/…)</text>
+
+    <!-- gateway -->
+    <rect class="box gate" x="240" y="56" width="56" height="356" rx="8"/>
+    <text class="t" transform="translate(273 234) rotate(-90)" text-anchor="middle">Platform gateway</text>
+    <text class="m" transform="translate(289 234) rotate(-90)" text-anchor="middle">checks the login on every request</text>
+
+    <!-- sign-in -->
+    <rect class="box" x="240" y="470" width="190" height="64" rx="8"/>
+    <text class="t" x="254" y="496">Sign-in page</text><text class="m" x="254" y="516">Foxx service in the arlo database</text>
+
+    <!-- arlo -->
+    <rect class="box arlo" x="336" y="56" width="190" height="356" rx="8"/>
+    <text class="t" x="350" y="82">Arlo service</text>
+    <text class="m" x="350" y="100">Container Manager (Python)</text>
+    <text x="350" y="130">• Pages and REST API</text>
+    <text x="350" y="152">• /mcp: MCP tools</text>
+    <text x="350" y="174">• Query: understand,</text>
+    <text x="362" y="192">route, answer, cite</text>
+    <text x="350" y="214">• Feature timeline facts</text>
+    <text x="350" y="236">• Review queue</text>
+    <text x="350" y="258">• Weekly sync:</text>
+    <text x="362" y="276">collect → load → timeline</text>
+
+    <!-- platform services -->
+    <rect class="box" x="566" y="56" width="152" height="80" rx="8"/>
+    <text class="t" x="580" y="82">AutoRAG retriever</text><text class="m" x="580" y="102">searches the arlo graph,</text><text class="m" x="580" y="118">writes the answer</text>
+    <rect class="box" x="566" y="176" width="152" height="80" rx="8"/>
+    <text class="t" x="580" y="202">AutoGraph</text><text class="m" x="580" y="222">builds the knowledge</text><text class="m" x="580" y="238">graph from documents</text>
+    <rect class="box" x="566" y="306" width="152" height="106" rx="8"/>
+    <text class="t" x="580" y="332">ArangoDB: arlo</text>
+    <text class="m" x="580" y="352">documents and chunks</text><text class="m" x="580" y="368">knowledge graph</text>
+    <text class="m" x="580" y="384">feature timeline graph</text><text class="m" x="580" y="400">sync state, review queue</text>
+
+    <!-- outside -->
+    <rect class="box ext" x="760" y="56" width="204" height="150" rx="8"/>
+    <text class="t" x="774" y="82">OpenAI</text>
+    <text x="774" y="106">Decision model (JEV)</text><text class="m" x="774" y="122">understands each question</text>
+    <text x="774" y="146">Chat model</text><text class="m" x="774" y="162">answers, Jira tool loop, extraction</text>
+    <text x="774" y="186">Embedding model</text>
+    <rect class="box ext" x="760" y="236" width="204" height="64" rx="8"/>
+    <text class="t" x="774" y="262">Atlassian Jira</text><text class="m" x="774" y="282">live, read-only REST API</text>
+    <rect class="box ext" x="760" y="400" width="204" height="134" rx="8"/>
+    <text class="t" x="774" y="426">Sources</text>
+    <text class="m" x="774" y="446">GitHub: docs.arango.ai, drivers</text>
+    <text class="m" x="774" y="464">Confluence: design, product plans</text>
+    <text class="m" x="774" y="482">Jira: roadmap</text>
+    <text class="m" x="774" y="500">Google Drive, Arango blog</text>
+    <text class="m" x="774" y="518">uploads and links (curated)</text>
+
+    <!-- question flow -->
+    <path class="flow q" d="M186,102 H238"/>
+    <path class="flow q" d="M186,232 H238"/>
+    <path class="flow" d="M186,362 H238"/>
+    <text class="lbl" x="192" y="94">cookie</text><text class="lbl" x="192" y="224">JWT</text><text class="lbl" x="192" y="354">JWT</text>
+    <path class="flow auth" d="M16,118 H6 V502 H240"/><text class="lbl" x="14" y="496">sign in (1 h session)</text>
+    <path class="flow q" d="M296,232 H334"/>
+    <!-- 2: understand -->
+    <path class="flow q" d="M440,56 V42 H748 V90 H758"/>
+    <!-- 3a: live -->
+    <path class="flow q" d="M526,280 H740 V268 H758"/>
+    <!-- 3b: retriever -->
+    <path class="flow q" d="M526,96 H564"/>
+    <path class="flow q" d="M718,96 H740 V150 H758"/>
+    <!-- sync -->
+    <path class="flow sync" d="M758,450 H530 V414"/>
+    <path class="flow sync" d="M526,216 H564"/>
+    <path class="flow sync" d="M718,216 H732 V186 H758"/>
+    <path class="flow sync" d="M600,256 V304"/>
+    <path class="flow" d="M526,360 H564"/>
+
+    <!-- numbers -->
+    <g class="num"><circle cx="212" cy="246" r="10"/><text x="212" y="250">1</text></g>
+    <g class="num"><circle cx="600" cy="42" r="10"/><text x="600" y="46">2</text></g>
+    <g class="num"><circle cx="640" cy="280" r="10"/><text x="640" y="284">3a</text></g>
+    <g class="num"><circle cx="545" cy="82" r="10"/><text x="545" y="86">3b</text></g>
+    <g class="num"><circle cx="262" cy="440" r="10"/><text x="262" y="444">4</text></g>
+    <text class="lbl" x="276" y="444">answer + sources back the same way</text>
+    <text class="lbl" x="536" y="444">weekly sync: collect</text>
+    <text class="lbl" x="530" y="210">load</text>
+    <text class="lbl" x="530" y="354">AQL</text>
+  </svg>
+  </div>
+  <div class="legend"><span class="q">a question</span><span class="s">weekly sync</span><span class="a">browser sign-in</span><span>reads and writes</span></div>
+
+  <h3>One question, step by step</h3>
+  <ol class="steps">
+    <li><b>In.</b> The browser sends its platform session cookie, Claude Code a platform JWT. The gateway rejects
+      anything without a valid login; Arlo itself never sees a password.</li>
+    <li><b>Understand</b> (decision model). One call: what kind of question it is, which product and versions it is
+      about, and whether it needs the documents, live Jira, or both.</li>
+    <li><b>3a. Live</b> (chat model). For Jira questions, a short tool loop: the model writes JQL, Arlo runs it with
+      read-only Jira tools and counts and groups the results exactly.
+      <br><b>3b. Documents</b> (chat and embedding models, called by the retriever). Arlo adds the version scope and
+      exact facts from the feature timeline (plain AQL, no model), then the AutoRAG retriever searches the knowledge
+      graph and writes the answer with citations.</li>
+    <li><b>Out.</b> Arlo maps the citations back to its documents (version, last updated, internal or not) and
+      returns the answer and sources.</li>
+  </ol>
+
+  <h3>Where model calls happen</h3>
+  <table>
+    <tr><th>When</th><th>Called by</th><th>Model (default)</th><th>For</th></tr>
+    <tr><td>Every question</td><td>Arlo service</td><td>Decision model (JEV): OpenAI Decisions API, <code>gpt-6-luna</code></td>
+      <td>Intent, product, version scope, and which sources are needed (~1 s). Text rules take over if it fails.</td></tr>
+    <tr><td>Jira questions</td><td>Arlo service</td><td>Chat: <code>gpt-5.4-mini</code></td>
+      <td>The Jira tool loop: writes the searches, reads the results.</td></tr>
+    <tr><td>Documentation questions</td><td>AutoRAG retriever</td><td>Embeddings: <code>text-embedding-3-small</code>; chat: <code>gpt-5.4-mini</code></td>
+      <td>Finds the relevant passages and entities, writes the cited answer.</td></tr>
+    <tr><td>Weekly sync: load</td><td>AutoGraph</td><td>Chat and embeddings, as above</td>
+      <td>Extracts entities and relations from new or changed documents; embeds chunks.</td></tr>
+    <tr><td>Weekly sync: timeline</td><td>Arlo service</td><td>Chat (<code>ARLO_TIMELINE_MODEL</code>)</td>
+      <td>Reads changed release notes for what was added, deprecated or removed; sorts new features into capabilities.</td></tr>
+  </table>
+  <p class="small muted">The OpenAI key is a platform secret profile for AutoGraph and the retriever, and a setting
+    of the Arlo service for its own calls. Nothing else sends data to a model.</p>
+
+  <h3>Logins and access</h3>
+  <table>
+    <tr><th>From → to</th><th>How</th></tr>
+    <tr><td>Browser → Arlo</td><td>The sign-in page (a small Foxx service ArangoDB serves without a login) signs in with the
+      platform's own <code>POST /_login</code>; the session cookie lasts an hour, then pages send you back to sign in.</td></tr>
+    <tr><td>Claude Code → Arlo</td><td>The <a href="mcp-setup">auth script</a> gets a platform JWT (1 hour) from
+      <code>POST /_open/auth</code> with a read-only user (<code>arlo-reader</code>); Claude Code sends it on every
+      request and runs the script again when it expires.</td></tr>
+    <tr><td>Arlo → database</td><td>As <code>arlo_user</code>: read and write on the arlo database only. The
+      administrator login is used only to deploy.</td></tr>
+    <tr><td>Arlo → Jira, Confluence, GitHub, Drive</td><td>Service credentials held as settings of the Arlo service;
+      only read-only tools are offered to the model.</td></tr>
+  </table>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
+const day = iso => iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "–";
+const num = n => (n || 0).toLocaleString();
+function signIn() {
+  const m = location.pathname.match(/^\/_service\/uds\/_db\/([^/]+)\//);
+  if (m) location.href = `/_db/${m[1]}/arlo/?next=` + encodeURIComponent(location.pathname + location.search);
+}
+async function get(path) {
+  const res = await fetch(path);
+  if (res.status === 401) { signIn(); throw new Error("sign-in needed"); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  return res.json();
+}
+get("api/data").then(d => {
+  if (!d.datasets.length) { $("data").innerHTML = `<p class="muted small">Nothing loaded yet.</p>`; return; }
+  const total = k => d.datasets.reduce((a, r) => a + (r[k] || 0), 0);
+  $("data").innerHTML = `<table>
+    <tr><th>Data set</th><th>Last refreshed</th><th class="n">Documents</th><th class="n">Chunks</th></tr>
+    ${d.datasets.map(r => `<tr><td>${esc(r.name)}</td><td>${day(r.refreshed)}</td><td class="n">${num(r.documents)}</td><td class="n">${num(r.chunks)}</td></tr>`).join("")}
+    <tr><td><b>Total</b></td><td></td><td class="n"><b>${num(total("documents"))}</b></td><td class="n"><b>${num(total("chunks"))}</b></td></tr>
+  </table>${d.last_checked ? `<p class="small muted">Sources last checked for updates: ${day(d.last_checked)}</p>` : ""}`;
+}).catch(err => { $("data").innerHTML = `<p class="small error">Could not load: ${esc(err.message)}</p>`; });
+get("api/tools").then(d => {
+  $("tools").innerHTML = d.tools.length ? `<table><tr><th>System</th><th>Answers</th><th>Status</th></tr>
+    ${d.tools.map(x => `<tr><td>${esc(x.label)}</td><td>${esc(x.use_for || x.description)}</td><td>${x.ready ? "live" : "not set up"}</td></tr>`).join("")}</table>`
+    : `<p class="muted small">None enabled.</p>`;
+}).catch(err => { $("tools").innerHTML = `<p class="small error">Could not load: ${esc(err.message)}</p>`; });
+</script>
+</body>
+</html>

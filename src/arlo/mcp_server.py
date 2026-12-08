@@ -18,6 +18,17 @@ and the token (valid for a limited time) is fetched and renewed here:
       -- arlo mcp
 
 (ARLO_API_TOKEN instead passes a fixed token.)
+
+The same tools are also served over MCP's streamable HTTP transport, inside the query
+service itself, at /mcp (api.py mounts http_app()). Claude Code then connects straight to
+Arlo, and nothing runs on the laptop: the stdio server above costs ~60 MB per Claude Code
+session, kept for as long as the session is open. On the platform the gateway wants a
+platform JWT (1 hour) on every request; Claude Code's `headersHelper` fetches one at
+connect and again after a 401 (scripts/arlo-mcp-auth.sh):
+
+    claude mcp add-json arlo --scope user '{"type": "http",
+      "url": "https://<platform>:8529/_service/uds/_db/arlo/arlo/mcp",
+      "headersHelper": "<path>/scripts/arlo-mcp-auth.sh"}'
 """
 from __future__ import annotations
 
@@ -90,6 +101,74 @@ def _post(path: str, data: dict):
     return _request("post", path, json=data)
 
 
+# ---------------------------------------------------------------------------- backends
+# The tools get their data from a backend. Added for /mcp over HTTP: there the tools run inside
+# the query service, so they call it directly instead of making an HTTP request back to the
+# service they run in (which, on the platform, would need a login of its own). The stdio server
+# keeps the HTTP backend. Both return what the matching /api route returns, so the tools format
+# both the same way. The local backend imports the query stack lazily: `arlo mcp` (stdio) never
+# loads it and stays as light as before.
+class _HttpBackend:
+    """The query service over HTTP (ARLO_API_URL): `arlo mcp`, the stdio server."""
+
+    def ask(self, question, version, mode):
+        return _post("/api/ask", {"question": question, "version": version, "mode": mode})
+
+    def document(self, id):
+        return _get("/api/document", id=id)
+
+    def documents(self, query, version):
+        return _get("/api/documents", q=query, **({"version": version} if version else {}))
+
+    def features(self, name):
+        return _get("/api/features", name=name)
+
+    def versions(self):
+        return _get("/api/versions")
+
+
+class _LocalBackend:
+    """The query service in this process: /mcp, served by the query service itself (api.py).
+    Each method does what the matching route in api.py does."""
+
+    def ask(self, question, version, mode):
+        from .query import get_service
+
+        return get_service().ask(question, version, mode)
+
+    def document(self, id):
+        from .query import get_service
+
+        doc = get_service().get_document(id)
+        if not doc:
+            # api.py answers 404. ToolError, not ValueError: the SDK passes a ToolError's text to
+            # the client and replaces any other exception's with "Error executing tool ...".
+            from mcp.server.mcpserver.exceptions import ToolError
+
+            raise ToolError(f"No such document: {id}")
+        return doc
+
+    def documents(self, query, version):
+        from .query import get_service
+
+        return get_service().find_documents(query, version, 20)
+
+    def features(self, name):
+        from .store import get_db
+        from .timeline import feature_history as history
+
+        return history(get_db(create=False), name)
+
+    def versions(self):
+        from .query import get_service
+
+        vm = get_service().version_map()
+        return {"latest": vm["latest"], "versions": sorted(vm["versions"])}
+
+
+_backend: _HttpBackend | _LocalBackend = _HttpBackend()
+
+
 def _format_answer(result: dict) -> str:
     lines = [result.get("answer", "").strip(), ""]
     version = result.get("version") or {}
@@ -129,13 +208,13 @@ def search_arango_docs(question: str, version: str | None = None, mode: str | No
         mode: leave empty for the default ("local": entities and their relations; best on Arlo's checks),
             or "unified" (faster) or "global" (broad themes across all documents).
     """
-    return _format_answer(_post("/api/ask", {"question": question, "version": version, "mode": mode}))
+    return _format_answer(_backend.ask(question, version, mode))
 
 
 @mcp.tool(annotations=READ_ONLY)
 def get_document(id: str) -> str:
     """Get the full text of one source document, by the id (or URL) that search_arango_docs listed."""
-    doc = _get("/api/document", id=id)
+    doc = _backend.document(id)
     header = f"# {doc.get('title')}\n\nURL: {doc.get('url') or '-'} | version: {doc.get('version') or '-'} | " \
              f"updated: {(doc.get('last_modified') or '-')[:10]}\n\n"
     return header + doc.get("text", "") + ("\n\n[truncated]" if doc.get("truncated") else "")
@@ -144,7 +223,7 @@ def get_document(id: str) -> str:
 @mcp.tool(annotations=READ_ONLY)
 def find_documents(query: str, version: str | None = None) -> str:
     """Find documents by words in their title or URL (for browsing; use search_arango_docs for answers)."""
-    rows = _get("/api/documents", q=query, **({"version": version} if version else {}))
+    rows = _backend.documents(query, version)
     if not rows:
         return "No matching documents."
     return "\n".join(
@@ -158,7 +237,7 @@ def find_documents(query: str, version: str | None = None) -> str:
 def feature_history(name: str) -> str:
     """When an ArangoDB feature, AQL function, API, startup option or metric was introduced, deprecated or
     removed, and what replaced it. Example names: "FULLTEXT()", "--query.max-runtime", "SmartGraphs"."""
-    rows = _get("/api/features", name=name)
+    rows = _backend.features(name)
     if not rows:
         return f"No timeline entries for {name!r}."
     out = []
@@ -177,8 +256,35 @@ def feature_history(name: str) -> str:
 @mcp.tool(annotations=READ_ONLY)
 def list_versions() -> str:
     """The ArangoDB versions Arlo has documentation for, and the latest stable release."""
-    data = _get("/api/versions")
+    data = _backend.versions()
     return f"Latest stable: {data.get('latest')}. Versions with documentation: {', '.join(data.get('versions', []))}."
+
+
+def http_app():
+    """The tools over MCP's streamable HTTP transport, for the query service to serve at /mcp.
+
+    Returns the SDK's Starlette app: api.py adds its one route (/mcp) to its own routes, and runs
+    `mcp.session_manager.run()` in its lifespan (the SDK needs that task group running).
+
+    - Local backend: the tools call the query service in this process (see the backends above).
+    - stateless_http + json_response: each MCP request is one POST with one JSON answer. No
+      session lives in this process between requests, so a restart (every redeploy, the weekly
+      sync never restarts it) or a second replica never breaks a client's session, and the
+      platform gateway only has to pass plain POSTs, which it does for /api/ask already.
+    - DNS-rebinding protection off: the SDK turns it on by default and then accepts only a
+      localhost Host header, which would reject every request through the platform
+      (Host: <platform>). The protection is for servers on a laptop that a web page could
+      reach; here the platform gateway authenticates every request before it reaches Arlo, as
+      it does for /api/ask.
+    """
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    global _backend
+    _backend = _LocalBackend()
+    return mcp.streamable_http_app(
+        streamable_http_path="/mcp", stateless_http=True, json_response=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
 
 
 def main() -> None:

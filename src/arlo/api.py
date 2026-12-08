@@ -13,6 +13,8 @@ The query service API, the test UI and the admin page.
     GET  /api/data               the data sets loaded: documents, chunks, last refreshed
     GET  /api/tools              live sources (MCP tools) asked at question time: Jira, ...
     GET  /api/docs               the API's interactive documentation (Swagger UI)
+    POST /mcp                    MCP (streamable HTTP, stateless): Arlo's MCP tools for Claude Code,
+                                 without a local `arlo mcp` process (mcp_server.http_app)
 
     /api/admin/...               status, sources, sync, runs, changes, review queue
 
@@ -31,6 +33,7 @@ from __future__ import annotations
 import json
 import threading
 import traceback
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from arango_ai_sdk.exceptions import DatabaseNotFoundError
@@ -42,6 +45,7 @@ from pydantic import BaseModel
 from . import review
 from .corpus import Corpus
 from .documents import now_iso
+from . import mcp_server
 from .query import get_service
 from .registry import load_registry
 from .settings import get_settings
@@ -54,12 +58,57 @@ NO_CACHE = {"Cache-Control": "no-cache"}
 
 # servers ".." : the API docs page (…/api/docs) sends its "Try it out" calls to Arlo's root, also under the
 # platform's path prefix (/_service/uds/_db/arlo/arlo/), where an absolute "/" would leave Arlo.
+# MCP over HTTP at /mcp (mcp_server.http_app). Added so Claude Code can connect to Arlo directly,
+# with no `arlo mcp` process on the laptop (~60 MB per open Claude Code session).
+_mcp_http = mcp_server.http_app()
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Startup and shutdown. A lifespan replaces the former @app.on_event("startup") handler,
+    because the MCP endpoint needs its session manager running for the app's whole life (an
+    async context, which a startup event cannot hold open), and FastAPI ignores on_event
+    handlers once an app has a lifespan: the scheduler start had to move in here with it."""
+    _start_scheduler()
+    async with mcp_server.mcp.session_manager.run():
+        yield
+
+
 app = FastAPI(title="Arlo", version="1.0.0", docs_url=None, redoc_url=None, openapi_url="/api/openapi.json",
-              servers=[{"url": "..", "description": "this Arlo"}])
+              servers=[{"url": "..", "description": "this Arlo"}], lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=WEB), name="static")
+_openapi = app.openapi
 
 
-@app.on_event("startup")
+def _openapi_with_mcp():
+    """The OpenAPI document, plus /mcp: a plain route (not FastAPI's), so FastAPI does not list it itself."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = _openapi()
+    schema["paths"]["/mcp"] = {"post": {
+        "tags": ["MCP"], "summary": "MCP (streamable HTTP, stateless)", "operationId": "mcp",
+        "description": "Arlo's MCP tools over MCP's streamable HTTP transport, for Claude Code and other MCP clients: "
+                       "search_arango_docs, get_document, find_documents, feature_history, list_versions. "
+                       "One JSON-RPC 2.0 request per POST, one JSON answer (no session). Send "
+                       "`Accept: application/json, text/event-stream`. On the platform, send a platform JWT "
+                       "(`Authorization: bearer <jwt>`); the MCP page (../mcp-setup) has the setup and an auth helper.",
+        "requestBody": {"required": True, "content": {"application/json": {
+            "schema": {"type": "object", "required": ["jsonrpc", "method"], "properties": {
+                "jsonrpc": {"type": "string", "enum": ["2.0"]}, "id": {"type": ["integer", "string"]},
+                "method": {"type": "string"}, "params": {"type": "object"}}},
+            "example": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "search_arango_docs", "arguments": {"question": "What is the status of Jira issue BTS-2609?"}}}}}},
+        "responses": {"200": {"description": "JSON-RPC 2.0 response", "content": {"application/json": {}}}},
+    }}
+    return schema
+
+
+app.openapi = _openapi_with_mcp
+# The SDK's /mcp route, added to Arlo's own routes. Not app.mount("/mcp", ...): a mount answers a
+# POST to /mcp (no trailing slash) with a redirect to /mcp/, which MCP clients do not follow.
+app.router.routes.extend(_mcp_http.routes)
+
+
 def _start_scheduler() -> None:
     from .scheduler import start_scheduler
 
@@ -118,6 +167,16 @@ def page_admin():
     return FileResponse(WEB / "admin.html", headers=NO_CACHE)
 
 
+@app.get("/mcp-setup", include_in_schema=False)
+def page_mcp_setup():
+    return FileResponse(WEB / "mcp.html", headers=NO_CACHE)
+
+
+@app.get("/about", include_in_schema=False)
+def page_about():
+    return FileResponse(WEB / "about.html", headers=NO_CACHE)
+
+
 @app.get("/doc/{key}", include_in_schema=False)
 def page_document(key: str):
     """One document, readable: the citation link for documents without a public URL (internal ones)."""
@@ -133,7 +192,8 @@ def page_document(key: str):
 <link rel="stylesheet" href="../static/style.css">
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script></head>
-<body><header class="top"><h1>Arlo <span>document</span></h1><nav><a href="../ask">Ask</a></nav></header>
+<body><header class="top"><h1>Arlo <span>document</span></h1><nav data-arlo-nav></nav></header>
+<script src="../static/nav.js"></script>
 <main><div class="panel" id="doc"></div></main>
 <script>const t = {text}; const el = document.getElementById("doc");
 if (window.marked && window.DOMPurify) el.innerHTML = DOMPurify.sanitize(marked.parse(t));
@@ -149,7 +209,15 @@ def page_api_docs():
     under the platform's path prefix is outside Arlo: "Failed to load API definition")."""
     from fastapi.openapi.docs import get_swagger_ui_html
 
-    return get_swagger_ui_html(openapi_url="openapi.json", title="Arlo API")
+    page = get_swagger_ui_html(openapi_url="openapi.json", title="Arlo API").body.decode()
+    # Arlo's top-right links, floated over Swagger UI (the OpenAPI document itself is untouched).
+    page = page.replace("</head>", '<link rel="stylesheet" href="../static/style.css"><style>body{background:#fff;color:#3b4151}'
+                        ':root{--panel:#fff;--border:#dde2e8;--muted:#5f6b7a;--text:#1d2330}'
+                        '.swagger-ui .information-container{padding-top:24px}</style></head>', 1)
+    page = page.replace("</body>", '<script src="../static/nav.js"></script></body>', 1)
+    from fastapi.responses import HTMLResponse
+
+    return HTMLResponse(page)
 
 
 def _db_or_none(settings):

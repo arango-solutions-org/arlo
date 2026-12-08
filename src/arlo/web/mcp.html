@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arlo MCP</title>
+<link rel="stylesheet" href="static/style.css">
+<style>
+  main { max-width: 1040px; }
+  h2 .step { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+    background: var(--accent); color: var(--accent-ink); font-size: 13px; margin-right: 8px; }
+  .cmd { position: relative; }
+  .cmd pre { padding-right: 70px; white-space: pre-wrap; word-break: break-all; }
+  .cmd .copy { position: absolute; top: 6px; right: 6px; font-size: 12px; padding: 3px 10px; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 14px; }
+  .actions .btn { text-decoration: none; display: inline-block; }
+  .annotated { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); border: 1px solid var(--border);
+    border-radius: 8px; overflow: hidden; font-size: 13px; }
+  .annotated > div { padding: 3px 12px; border-bottom: 1px solid var(--border); }
+  .annotated .code { background: var(--code-bg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap; word-break: break-all; }
+  .annotated .note { color: var(--muted); line-height: 1.45; }
+  .annotated .head { font-weight: 600; color: var(--muted); background: var(--panel); font-family: inherit; }
+  .annotated > div:nth-last-child(-n+2) { border-bottom: 0; }
+  @media (max-width: 720px) { .annotated { grid-template-columns: 1fr; } .annotated .note { border-bottom-width: 2px; } }
+  .why { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .why div { background: var(--chip); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+  .why b { display: block; margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<header class="top"><h1>Arlo <span>MCP</span></h1><nav data-arlo-nav></nav></header>
+<script src="static/nav.js"></script>
+<main>
+  <div class="panel">
+    <h2>Use Arlo from Claude Code</h2>
+    <p>Arlo serves its MCP tools straight from the service, over MCP's streamable HTTP transport. Claude Code
+      connects to Arlo directly: nothing runs on your laptop. The tools are <code>search_arango_docs</code> (docs,
+      release history and live Jira), <code>get_document</code>, <code>find_documents</code>,
+      <code>feature_history</code> and <code>list_versions</code>.</p>
+    <div class="why">
+      <div><b>No local server</b>A local stdio MCP server costs ~60 MB per open Claude Code session; this costs nothing.</div>
+      <div><b>Platform login</b>The platform accepts only a login token (JWT, valid 1 hour). A small script gets one for Claude Code.</div>
+      <div><b>Renews itself</b>Claude Code runs the script when it connects and again when the token expires.</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2><span class="step">1</span>Get the auth script</h2>
+    <p>Save it as <code>~/.claude/arlo-mcp-auth.sh</code>. Read it first: it is short, and it is explained line by line below.</p>
+    <div class="actions">
+      <a class="btn" id="download" href="static/arlo-mcp-auth.sh" download="arlo-mcp-auth.sh">Download arlo-mcp-auth.sh</a>
+      <button type="button" id="copy-script">Copy script text</button>
+    </div>
+    <p class="small muted">Then make it executable (if you downloaded it, move it from your Downloads folder first):</p>
+    <div class="cmd"><pre id="cmd-install"></pre></div>
+  </div>
+
+  <div class="panel">
+    <h2><span class="step">2</span>Store the password in your Keychain</h2>
+    <p>The script logs in as <code>arlo-reader</code> (a read-only platform user; ask the Arlo owner for its password).
+      The password stays in the macOS Keychain, not in Claude Code's config. This asks for it once:</p>
+    <div class="cmd"><pre id="cmd-keychain"></pre></div>
+    <p class="small muted">Another platform user: add <code>export ARLO_API_USERNAME=&lt;user&gt;</code> to your shell profile
+      and store that user's password the same way (<code>-a &lt;user&gt;</code>). On Linux, set
+      <code>ARLO_API_PASSWORD</code> instead of using the Keychain.</p>
+  </div>
+
+  <div class="panel">
+    <h2><span class="step">3</span>Add Arlo to Claude Code</h2>
+    <div class="cmd"><pre id="cmd-add"></pre></div>
+    <p class="small muted"><code>--scope user</code> makes Arlo available in every project. Start a new Claude Code session
+      (or run <code>/mcp</code> in an open one) to connect.</p>
+  </div>
+
+  <div class="panel">
+    <h2><span class="step">4</span>Test it</h2>
+    <div class="cmd"><pre id="cmd-test"></pre></div>
+    <p class="small muted">You should get the issue's status with a Jira link. <code>claude mcp list</code> shows
+      <code>arlo</code> as connected; if not, run the script by hand (below) to see its error.</p>
+  </div>
+
+  <div class="panel">
+    <h2>The auth script, line by line</h2>
+    <p class="small muted">Code on the left, what it does on the right. Comment lines are left out here; the download
+      and the copy have them.</p>
+    <div class="annotated" id="annotated"><div class="note">Loading…</div></div>
+  </div>
+
+  <div class="panel">
+    <h2>If something goes wrong</h2>
+    <table>
+      <tr><th>Symptom</th><th>Do</th></tr>
+      <tr><td><code>arlo</code> fails to connect</td><td>Run the script by hand:
+        <code id="cmd-debug"></code>. It prints a token, or says what is missing.</td></tr>
+      <tr><td>"no password for arlo-reader"</td><td>Step 2 was skipped, or stored under another account name.</td></tr>
+      <tr><td>"login refused"</td><td>The stored password is wrong: run step 2 again (<code>-U</code> replaces it).</td></tr>
+      <tr><td>Certificate errors</td><td>Only for a platform with a self-signed certificate:
+        <code>export ARANGO_VERIFY_TLS=false</code> before starting Claude Code.</td></tr>
+    </table>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
+function signIn() {
+  const m = location.pathname.match(/^\/_service\/uds\/_db\/([^/]+)\//);
+  if (m) location.href = `/_db/${m[1]}/arlo/?next=` + encodeURIComponent(location.pathname + location.search);
+}
+const mcpUrl = new URL("mcp", location.href).href;
+const script = "~/.claude/arlo-mcp-auth.sh";
+const commands = {
+  "cmd-install": "chmod +x " + script,
+  "cmd-keychain": "security add-generic-password -U -s arlo-mcp -a arlo-reader -w",
+  "cmd-add": "claude mcp add-json arlo --scope user '" + JSON.stringify(
+    { type: "http", url: mcpUrl, headersHelper: script }) + "'",
+  "cmd-test": 'claude -p "Use the arlo MCP tools: what is the status of Jira issue BTS-2609?"',
+};
+function copyButton(pre, text) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "copy"; b.textContent = "Copy";
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = "Copied"; }
+    catch { b.textContent = "Select and copy"; }
+    setTimeout(() => b.textContent = "Copy", 1500);
+  };
+  pre.parentElement.appendChild(b);
+}
+for (const [id, text] of Object.entries(commands)) { $(id).textContent = text; copyButton($(id), text); }
+$("cmd-debug").textContent = "CLAUDE_CODE_MCP_SERVER_URL=" + mcpUrl + " " + script;
+
+// What each code line of the script does, matched by how the line starts (kept in step with the
+// script by tests/test_mcp_http.py: every key here must start a line of it).
+const NOTES = [
+  ["#!/bin/sh", "Runs with the system shell: no install needed."],
+  ["set -eu", "Stop at the first failing command or unset variable."],
+  ["user=", "The platform user: ARLO_API_USERNAME, or arlo-reader."],
+  ["url=", "Where Arlo is: Claude Code passes the MCP server's URL in CLAUDE_CODE_MCP_SERVER_URL (ARLO_PLATFORM_URL overrides it)."],
+  ['[ -n "$url" ]', "No URL: explain and fail."],
+  ["platform=", "Keep scheme://host:port of that URL: the platform itself, where the login endpoint is."],
+  ["password=\"${ARLO_API_PASSWORD", "The password from ARLO_API_PASSWORD, if set (Linux, CI)."],
+  ["if [ -z \"$password\" ]", "Otherwise, on a Mac (the security tool exists) ..."],
+  ["  password=$(security", "... read it from the Keychain item arlo-mcp / <user> (step 2)."],
+  ["fi", ""],
+  ['[ -n "$password" ]', "Still no password: say how to store one, and fail."],
+  ["body=", "Build the login request {\"username\", \"password\"} with Python's JSON encoder, so any character in the password is safe."],
+  ['insecure=""', "Verify the platform's TLS certificate ..."],
+  ["case \"${ARANGO_VERIFY_TLS", "... unless ARANGO_VERIFY_TLS=false (a self-signed certificate)."],
+  ["answer=", "Log in: POST the request to the platform's /_open/auth (8 s limit; Claude Code allows the script 10 s)."],
+  ["  || {", "Platform not reachable: say so and fail."],
+  ["printf '%s' \"$answer\"", "Hand the platform's answer to Python ..."],
+  ["import json, sys", ""],
+  ["try:", ""],
+  ["    jwt =", "... take the token (JWT, valid 1 hour) from it ..."],
+  ["except Exception:", ""],
+  ["    sys.exit(", "... or fail with \"login refused\" when there is none (wrong user or password)."],
+  ["print(json.dumps(", "Print {\"Authorization\": \"bearer <token>\"}: Claude Code adds it to every request to Arlo."],
+];
+function noteFor(line) {
+  const hit = NOTES.find(([start]) => line.startsWith(start));
+  return hit ? hit[1] : "";
+}
+(async () => {
+  const res = await fetch($("download").getAttribute("href"));
+  if (res.status === 401) { signIn(); return; }
+  const text = await res.text();
+  $("copy-script").onclick = async () => {
+    try { await navigator.clipboard.writeText(text); $("copy-script").textContent = "Copied"; }
+    catch { $("copy-script").textContent = "Copy failed: use Download"; }
+    setTimeout(() => $("copy-script").textContent = "Copy script text", 1500);
+  };
+  const rows = text.split("\n").filter((l, i) => i === 0 || (l.trim() && !l.trimStart().startsWith("#")));
+  $("annotated").innerHTML = `<div class="code head">Code</div><div class="note head">What it does</div>` +
+    rows.map(l => `<div class="code">${esc(l)}</div><div class="note">${esc(noteFor(l))}</div>`).join("");
+})().catch(err => { $("annotated").innerHTML = `<div class="note error">Could not load the script: ${esc(err.message)}</div>`; });
+</script>
+</body>
+</html>

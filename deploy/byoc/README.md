@@ -8,7 +8,7 @@ Arlo runs as one long-lived service of the platform, registered as an App:
 | Admin (sources, sync, review) | `https://<platform>:8529/_service/uds/_db/arlo/arlo/admin` |
 | Apps catalog | **Applications → All apps → Arlo** |
 | Weekly sync | inside the service, Saturday 08:00 UTC (midnight Pacific) (`ARLO_SYNC_SCHEDULE`) |
-| Claude Code (MCP) | `arlo mcp` on your laptop, pointed at the service (below) |
+| Claude Code (MCP) | `https://<platform>:8529/_service/uds/_db/arlo/arlo/mcp`, straight to the service (below) |
 
 No volume, no Kubernetes access: the corpus state lives in the `arlo` database, and each
 weekly sync runs the latest code from GitHub (`main`), falling back to the deployed code.
@@ -80,6 +80,22 @@ send people back to the sign-in page, which returns them to the page (and questi
 
 ## 4. Claude Code (MCP)
 
+**Direct (recommended).** The service serves Arlo's MCP tools itself at `…/arlo/mcp` (streamable
+HTTP), so nothing runs on your laptop. The platform wants a platform JWT (1 hour) on every
+request: Claude Code's `headersHelper` runs `scripts/arlo-mcp-auth.sh`, which logs in and hands
+Claude Code the token, when it connects and again whenever a call gets 401. The password stays in
+the macOS Keychain (elsewhere: `ARLO_API_PASSWORD`; user: `ARLO_API_USERNAME`, default `arlo-reader`).
+
+```bash
+security add-generic-password -U -s arlo-mcp -a arlo-reader -w     # asks for the password, once
+claude mcp add-json arlo --scope user '{"type": "http",
+  "url": "https://<platform>:8529/_service/uds/_db/arlo/arlo/mcp",
+  "headersHelper": "/path/to/arlo/scripts/arlo-mcp-auth.sh"}'
+```
+
+Set `ARANGO_VERIFY_TLS=false` for the helper only for a platform with a self-signed certificate.
+
+**Local stdio server (the earlier way).** It costs ~60 MB per open Claude Code session.
 The MCP server runs on your laptop (`arlo mcp`, from a checkout of this repository) and calls
 the service over HTTPS. The platform checks a login on every request; `arlo mcp` logs in with
 the user and password you give it (for example `arlo_user`) and renews the token when it expires.
