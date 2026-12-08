@@ -141,7 +141,7 @@
     <!-- outside -->
     <rect class="box ext" x="760" y="56" width="204" height="150" rx="8"/>
     <text class="t" x="774" y="82">OpenAI</text>
-    <text x="774" y="106">Decision model (JEV)</text><text class="m" x="774" y="122">understands each question</text>
+    <text x="774" y="106">Decision model (luna)</text><text class="m" x="774" y="122">understands each question</text>
     <text x="774" y="146">Chat model</text><text class="m" x="774" y="162">answers, Jira tool loop, extraction</text>
     <text x="774" y="186">Embedding model</text>
     <rect class="box ext" x="760" y="236" width="204" height="64" rx="8"/>
@@ -193,7 +193,7 @@
   <ol class="steps">
     <li><b>In.</b> The browser sends its platform session cookie, Claude Code a platform JWT. The gateway rejects
       anything without a valid login; Arlo itself never sees a password.</li>
-    <li><b>Understand</b> (decision model). One call: what kind of question it is, which product and versions it is
+    <li><b>Understand</b> (OpenAI decision model, luna). One call: what kind of question it is, which product and versions it is
       about, and whether it needs the documents, live Jira, or both.</li>
     <li><b>3a. Live</b> (chat model). For Jira questions, a short tool loop: the model writes JQL, Arlo runs it with
       read-only Jira tools and counts and groups the results exactly.
@@ -207,7 +207,7 @@
   <h3>Where model calls happen</h3>
   <table>
     <tr><th>When</th><th>Called by</th><th>Model (default)</th><th>For</th></tr>
-    <tr><td>Every question</td><td>Arlo service</td><td>Decision model (JEV): OpenAI Decisions API, <code>gpt-6-luna</code></td>
+    <tr><td>Every question</td><td>Arlo service</td><td>OpenAI decision model (luna): Decisions API, <code>gpt-6-luna</code></td>
       <td>Intent, product, version scope, and which sources are needed (~1 s). Text rules take over if it fails.</td></tr>
     <tr><td>Jira questions</td><td>Arlo service</td><td>Chat: <code>gpt-5.4-mini</code></td>
       <td>The Jira tool loop: writes the searches, reads the results.</td></tr>
