@@ -125,7 +125,17 @@ def _web(url: str) -> Fetched:
         title, body = html_to_markdown(response.text, url)
     else:
         title, body = _bytes_to_markdown(response.content, Path(urlparse(url).path).name or "page", content_type)
-    return Fetched(f"url:{url}", title or url, body, url, response.headers.get("last-modified", ""))
+    return Fetched(f"url:{url}", title or url, body, url, _http_date(response.headers.get("last-modified", "")))
+
+
+def _http_date(value: str) -> str:
+    """A Last-Modified header (RFC 1123) as an ISO date, like the other sources' dates."""
+    from email.utils import parsedate_to_datetime
+
+    try:
+        return parsedate_to_datetime(value).isoformat() if value else ""
+    except (TypeError, ValueError):
+        return ""
 
 
 def _bytes_to_markdown(content: bytes, name: str, content_type: str) -> tuple[str, str]:

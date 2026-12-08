@@ -69,6 +69,11 @@ categories:
     label: Arango Managed Platform docs
     description: Arango Managed Platform (cloud)
     strategy: VectorRAG
+  trust:
+    label: Security and compliance (arango.ai)
+    description: Arango's security and compliance certifications and practices (SOC 2, HIPAA, NIST, penetration testing)
+    strategy: FullGraphRAG
+    entity_types: compliance
   internal:
     label: Internal documents
     description: Internal documents (drop folder, uploads, curated links)
@@ -89,6 +94,7 @@ entity_type_presets:
   docs: [PRODUCT, FEATURE, COMPONENT, AQL_FUNCTION, AQL_KEYWORD, API_ENDPOINT, CONFIGURATION_OPTION,
          INDEX_TYPE, DEPLOYMENT_MODE, DRIVER, CONCEPT, ERROR_CODE, METRIC, TOOL, VERSION]
   roadmap: [PRODUCT, FEATURE, COMPONENT, RELEASE, CUSTOMER_NEED, TEAM, STATUS, VERSION]
+  compliance: [CERTIFICATION, STANDARD, REGULATION, AUDIT, SECURITY_CONTROL, PRODUCT, FEATURE, ORGANIZATION, PERSON]
 
 # ---------------------------------------------------------------------------
 # Sources
@@ -125,6 +131,18 @@ sources:
       - {path: site/content/get-started, product: cdp, category: cdp}
       - {path: site/content/ecosystem, product: ecosystem, category: ecosystem}
       - {path: site/content/amp, product: amp, category: amp}
+
+  # Public pages on arango.ai that have no source in Git (the site is WordPress).
+  - name: arango-security-compliance
+    type: web
+    enabled: true
+    owner: Stephen
+    schedule: weekly
+    description: Security & Compliance page on arango.ai (SOC 2 Type 2, HIPAA, NIST 800-218, penetration testing)
+    urls:
+      - https://arango.ai/legal/security-compliance/
+    category: trust
+    product: arangodb
 
   # Internal documents: drop PDFs, Word files, Markdown or text into data/dropbox/.
   # Uploads approved on the admin page land there too.
