@@ -7,7 +7,11 @@ option, a metric); a capability gathers them:
     arlo_feature_groups {_key: "arangodb_vector_index", slug, name, description, product}
       --arlo_feature_group_members--> arlo_features --arlo_feature_events--> arlo_versions
 
-Every feature belongs to exactly one group of its own product. update_groups() runs
+Every feature with a timeline event belongs to exactly one group of its own product;
+features that are only named as a replacement ("use X instead") have none. Groups and
+memberships are only ever added, so hand-made corrections and extra properties on a
+group (such as required_all_demos, set by the demo platform) survive every sync.
+update_groups() runs
 at the end of every timeline update and only handles features without a group:
   - a product without groups yet: an LLM first proposes the product's capabilities
     from all its feature names, then features are assigned to them;
@@ -49,10 +53,14 @@ CAPABILITIES (slug: name - description):
 FEATURES (number | kind | name | note):
 {features}
 
-Use an existing slug whenever one fits. Only if none fits, add a new capability to "new_groups" (lower_snake_case
-slug, a capability a customer would name, not a single option) and use its slug.
+Use an existing slug whenever one fits. Only if none fits, define a new capability (lower_snake_case slug, a
+capability a customer would name, not a single option), list it under the "new_groups" key of the answer, and assign
+the feature to that capability's own slug. "new_groups" is only the name of that list, never a slug to assign to.
 Return JSON: {{"assignments": {{"<number>": "<slug>"}}, "new_groups": [{{"slug": "...", "name": "...", "description": "..."}}]}}
 Every number must be assigned."""
+
+# Slugs an LLM uses for "none of these": never a capability (a "New groups" bucket once collected 49 features).
+RESERVED_SLUGS = {"new_groups", "new_group", "other", "none", "misc", "miscellaneous", "unknown", "uncategorized"}
 
 
 def _slug(text: str) -> str:
@@ -78,7 +86,7 @@ def _ask(client, model: str, prompt: str) -> dict:
 def _group_doc(product: str, g: dict) -> dict | None:
     slug = _slug(g.get("slug") or g.get("name") or "")
     name = str(g.get("name") or "").strip()
-    if not name:
+    if not name or slug in RESERVED_SLUGS:
         return None
     return {"_key": group_key(product, slug), "slug": slug, "name": name[:120],
             "description": str(g.get("description") or "")[:300], "product": product}
@@ -142,18 +150,21 @@ def _assign(db, client, model: str, product: str, batch: list[dict], groups: dic
     feature_lines = "\n".join(
         f"{n} | {f['kind']} | {f['name']} | {(f.get('note') or '')[:90]}" for n, f in enumerate(batch, 1))
     data = _ask(client, model, ASSIGN_PROMPT.format(product=PRODUCT_LABELS[product], groups=group_lines, features=feature_lines))
-    added = 0
+    proposed = {}
     for g in data.get("new_groups", []) or []:
         doc = _group_doc(product, g)
         if doc and doc["_key"] not in groups:
-            groups[doc["_key"]] = doc
-            db.collection("arlo_feature_groups").insert(doc, overwrite_mode="ignore")
-            added += 1
+            proposed[doc["_key"]] = doc
+    added = 0
     edges = []
     for number, slug in (data.get("assignments") or {}).items():
         if not str(number).isdigit() or not 1 <= int(number) <= len(batch):
             continue
         key = group_key(product, slug)
+        if key in proposed:  # a new group is stored only once a feature is assigned to it: no empty groups
+            groups[key] = proposed.pop(key)
+            db.collection("arlo_feature_groups").insert(groups[key], overwrite_mode="ignore")
+            added += 1
         if key not in groups:
             continue
         feature_id = batch[int(number) - 1]["id"]

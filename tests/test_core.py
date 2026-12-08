@@ -554,6 +554,40 @@ def test_group_keys_are_product_scoped_slugs():
     assert group_key("arangodb", "Vector Indexes!") == "arangodb_vector_indexes"
     assert _group_doc("cdp", {"slug": "rbac", "name": "Role-based access control"})["_key"] == "cdp_rbac"
     assert _group_doc("cdp", {"slug": "x"}) is None  # a group needs a name
+    assert _group_doc("arangodb", {"slug": "new_groups", "name": "New groups"}) is None  # the list's name, not a capability
+
+
+def test_assign_stores_only_new_groups_that_get_a_feature():
+    from types import SimpleNamespace
+
+    from arlo import groups as G
+
+    class Coll:
+        def __init__(self):
+            self.docs = []
+
+        def insert(self, doc, **_):
+            self.docs.append(doc)
+
+        def insert_many(self, docs, **_):
+            self.docs.extend(docs)
+
+    colls = {"arlo_feature_groups": Coll(), "arlo_feature_group_members": Coll()}
+    db = SimpleNamespace(collection=lambda name: colls[name])
+    answer = {"assignments": {"1": "used", "2": "new_groups", "3": "vector"},
+              "new_groups": [{"slug": "used", "name": "Used"}, {"slug": "unused", "name": "Unused"},
+                             {"slug": "new_groups", "name": "New groups"}]}
+    original, G._ask = G._ask, lambda *_a, **_k: answer
+    try:
+        known = {"arangodb_vector": {"slug": "vector", "name": "Vector indexes"}}
+        batch = [{"id": f"arlo_features/{n}", "name": str(n), "kind": "other"} for n in range(3)]
+        assigned, added = G._assign(db, None, "m", "arangodb", batch, known)
+    finally:
+        G._ask = original
+    assert (assigned, added) == (2, 1)  # the feature sent to "new_groups" stays for the next pass
+    assert [d["_key"] for d in colls["arlo_feature_groups"].docs] == ["arangodb_used"]
+    assert {e["_from"] for e in colls["arlo_feature_group_members"].docs} == {
+        "arlo_feature_groups/arangodb_used", "arlo_feature_groups/arangodb_vector"}
 
 
 def test_hotfix_dates_older_than_their_release_are_dropped():
