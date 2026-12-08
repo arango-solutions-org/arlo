@@ -465,6 +465,11 @@ class Platform:
         except ServiceError as exc:
             if exc.status_code == 409 and "nothing to orchestrate" in str(exc).lower():
                 return {"status": "nothing to orchestrate"}
+            if exc.status_code == 409 and "NoMatchingFilesError" in str(exc):
+                # None of the files is in a clustered partition (e.g. no similar cluster on insert):
+                # like a partial unmatch, skip them; they stay pending until a rebuild places them.
+                self.log(f"   ! {len(file_ids)} documents are in no cluster yet and were skipped (a rebuild places them)")
+                return {"status": "nothing to orchestrate", "unmatched_file_ids": list(file_ids)}
             raise
         orchestration_id = get_field(started, "orchestration_id")
         unmatched = get_field(started, "unmatched_file_ids") or []

@@ -884,3 +884,23 @@ def test_retriever_no_data_answer_is_recognised():
 
     assert NO_DATA_RE.match("No relevant data found for your query.")
     assert not NO_DATA_RE.match("There is no relevant data in 3.12 for this.")
+
+
+def test_orchestrate_files_skips_unclustered_documents():
+    """AutoGraph answers 409 NoMatchingFilesError when no file is in a cluster: skip, don't fail the load."""
+    from types import SimpleNamespace
+
+    from arango_ai_sdk.exceptions import ServiceError
+
+    from arlo.cdp import Platform
+
+    p = object.__new__(Platform)
+    settings = SimpleNamespace(chat_secret_profile_id="c", embedding_secret_profile_id="e")
+    p.project = lambda: SimpleNamespace(refresh=lambda: None, model_settings=settings)
+    p.settings, p.log = SimpleNamespace(project="proj"), lambda *_: None
+
+    def busy(*_a, **_k):
+        raise ServiceError("No requested file_ids match ... [Error: NoMatchingFilesError, HTTP: 409]", status_code=409)
+
+    p._autograph = busy
+    assert p.orchestrate_files(["f1"]) == {"status": "nothing to orchestrate", "unmatched_file_ids": ["f1"]}
