@@ -175,7 +175,9 @@ class Platform:
                     method, f"{self.autograph_path}/{endpoint}", data=data, params=params, timeout=timeout
                 )
             except ServiceError as exc:
-                busy = exc.status_code == 409 and "nothing to orchestrate" not in str(exc).lower()
+                # 409 is also used for "nothing to import" answers, which waiting never changes.
+                final = "nothing to orchestrate" in str(exc).lower() or "NoMatchingFilesError" in str(exc)
+                busy = exc.status_code == 409 and not final
                 if busy and time.monotonic() < deadline:
                     self.log(f"   . AutoGraph is busy with another job; retrying in {delay}s")
                     time.sleep(delay)

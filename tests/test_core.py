@@ -896,11 +896,13 @@ def test_orchestrate_files_skips_unclustered_documents():
 
     p = object.__new__(Platform)
     settings = SimpleNamespace(chat_secret_profile_id="c", embedding_secret_profile_id="e")
-    p.project = lambda: SimpleNamespace(refresh=lambda: None, model_settings=settings)
+    p.project = lambda: SimpleNamespace(
+        refresh=lambda: None, model_settings=settings, autograph=SimpleNamespace(service_path="/ag")
+    )
     p.settings, p.log = SimpleNamespace(project="proj"), lambda *_: None
 
-    def busy(*_a, **_k):
+    def no_match(*_a, **_k):
         raise ServiceError("No requested file_ids match ... [Error: NoMatchingFilesError, HTTP: 409]", status_code=409)
 
-    p._autograph = busy
+    p.comm = SimpleNamespace(send_request=no_match)
     assert p.orchestrate_files(["f1"]) == {"status": "nothing to orchestrate", "unmatched_file_ids": ["f1"]}
