@@ -33,7 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 # Google Drive connector (service account)
 gdrive = ["google-auth>=2.30"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "playwright>=1.50"]  # playwright: tests/test_ui_browser.py (uses Google Chrome)
 
 [project.scripts]
 arlo = "arlo.cli:main"

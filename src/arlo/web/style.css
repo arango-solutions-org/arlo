@@ -122,3 +122,5 @@ details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 header.top nav.arlo-nav { margin-left: auto; }
 header.top { flex-wrap: wrap; }
 @media (max-width: 560px) { .arlo-nav { gap: 12px; font-size: 13px; flex-wrap: wrap; } header.top { padding: 10px 16px; } }
+td code { word-break: break-word; }
+@media (max-width: 640px) { table { display: block; overflow-x: auto; } }
