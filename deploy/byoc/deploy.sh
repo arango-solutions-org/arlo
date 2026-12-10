@@ -169,7 +169,7 @@ for attempt in 1 2 3 4 5 6 7 8; do
   sleep 15
 done
 echo
-echo "Ask Arlo:  $ROUTE/"
-echo "Sign in:   $PLATFORM/_db/$DB/arlo/   (deploy/login/install.sh, once)"
-echo "Admin:     $ROUTE/admin"
+echo "Ask Arlo:  $PLATFORM/_db/$DB/arlo/   (sign-in page that shows Arlo: deploy/login/install.sh, once and after changing it)"
+echo "Admin:     $PLATFORM/_db/$DB/arlo/admin"
+echo "Service:   $ROUTE/   (API and MCP; needs a platform login)"
 echo "Also in the platform's Apps catalog as 'Arlo'."

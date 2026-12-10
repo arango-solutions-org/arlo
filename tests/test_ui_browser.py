@@ -254,3 +254,143 @@ def test_about_page_lists_the_data_sets(page, base):
     page.wait_for_selector("#data table")
     assert "ArangoDB 3.12 public docs" in page.text_content("#data")
     assert "Jira" in page.text_content("#tools")
+
+
+# ---------------------------------------------------------------------------- platform front page
+FRONT = "_db/arlo/arlo/"            # the sign-in page (deploy/login): the address people keep
+ROUTE = "_service/uds/" + FRONT     # the platform's route to Arlo: 401 without a platform session
+
+
+@pytest.fixture
+def platform(page, base):
+    """The platform, played in the browser: its gateway (401 for Arlo's route without a session),
+    the Foxx sign-in page and POST /_login. Arlo's own pages come from the real `arlo serve`."""
+    from pathlib import Path
+
+    shell = (Path(__file__).parent.parent / "deploy" / "login" / "login.html").read_text()
+    state = {"session": False}
+    answers = {"api/data": DATA, "api/tools": TOOLS, "api/versions": VERSIONS}
+
+    def gateway(route, request):
+        if not state["session"]:
+            return route.fulfill(status=401, json={"message": "Unauthorized"})
+        path = request.url.split("?")[0]
+        for suffix, body in answers.items():
+            if path.endswith("/" + suffix):
+                return route.fulfill(json=body)
+        if "/api/" in path and not path.endswith("/api/docs") and not path.endswith("/api/openapi.json"):
+            return route.fulfill(status=503, json={"error": "not in this test"})
+        route.fulfill(response=route.fetch(url=request.url.replace(base + ROUTE, base)))
+
+    def login(route, request):
+        state["session"] = json.loads(request.post_data)["credentials"]["password"] == "right"
+        route.fulfill(status=200 if state["session"] else 401, json={})
+
+    page.route(base + ROUTE + "**", gateway)
+    page.route(lambda url: url.startswith(base + FRONT),
+               lambda route: route.fulfill(body=shell, content_type="text/html", headers={"X-Arlo-Shell": "2"}))
+    page.route(base + "_login", login)
+    page.state = state
+    return page
+
+
+def sign_in(pg, password="right"):
+    pg.fill("#username", "someone")
+    pg.fill("#password", password)
+    pg.click("#form button")
+
+
+def arlo_frame(pg):
+    return pg.frame_locator("#app")
+
+
+def test_front_page_signs_in_and_keeps_its_own_address(platform, base):
+    pg = platform
+    pg.goto(base + FRONT)
+    pg.wait_for_selector("#form:not([hidden])")
+    sign_in(pg, "wrong")
+    pg.get_by_text("Wrong username or password.").wait_for()
+    sign_in(pg)
+    arlo_frame(pg).locator("nav.arlo-nav a").first.wait_for()
+    assert pg.url == base + FRONT and pg.title() == "Ask Arlo"
+    assert not pg.is_visible("#signin")
+    # moving around inside Arlo moves the address along, never to the platform's route
+    arlo_frame(pg).locator("nav.arlo-nav a", has_text="About").click()
+    pg.wait_for_url(base + FRONT + "about")
+    arlo_frame(pg).locator("nav.arlo-nav a", has_text="API").click()
+    pg.wait_for_url(base + FRONT + "api/docs")
+    pg.go_back()
+    pg.wait_for_url(base + FRONT + "about")
+    arlo_frame(pg).locator("#arch .node").first.wait_for()
+    assert not [e for e in pg.errors if "Unauthorized" not in e], pg.errors
+
+
+def test_expired_session_comes_back_to_the_same_page(platform, base):
+    pg = platform
+    pg.state["session"] = True
+    pg.goto(base + FRONT + "admin")
+    arlo_frame(pg).locator("nav.arlo-nav a").first.wait_for()
+    assert pg.url == base + FRONT + "admin"
+    # reload after the session ran out: the sign-in form at the same address, not a bare 401
+    pg.state["session"] = False
+    pg.reload()
+    pg.wait_for_selector("#form:not([hidden])")
+    assert pg.url == base + FRONT + "admin"
+    sign_in(pg)
+    arlo_frame(pg).locator("h1", has_text="Arlo").first.wait_for()
+    assert pg.url == base + FRONT + "admin"
+    # the session runs out while a page is open: its next API call brings up the form
+    pg.goto(base + FRONT + "about")
+    arlo_frame(pg).locator("#data table").wait_for()
+    pg.state["session"] = False
+    arlo_frame(pg).locator("nav.arlo-nav a", has_text="Ask").click()   # the gateway's 401 lands in the frame
+    pg.wait_for_selector("#form:not([hidden])")
+    assert "session has ended" in pg.text_content("#note")
+    assert not pg.is_visible("#app")
+    sign_in(pg)
+    arlo_frame(pg).locator("#data-btn").wait_for()                       # the page that was asked for: Ask
+    assert pg.url == base + FRONT
+    pg.state["session"] = False
+    arlo_frame(pg).locator("#data-btn").click()                          # an API call answers 401
+    pg.wait_for_selector("#form:not([hidden])")
+    assert pg.url.startswith(base + FRONT)
+
+
+def test_the_platform_route_moves_to_the_front_page(platform, base):
+    pg = platform
+    pg.state["session"] = True
+    pg.goto(base + ROUTE + "mcp-setup")          # an old link or bookmark
+    pg.wait_for_url(base + FRONT + "mcp-setup")
+    arlo_frame(pg).locator("#cmd-add").wait_for()
+    # the MCP address is still the platform's route, not the front page
+    assert json.loads(arlo_frame(pg).locator("#cmd-add").text_content().split("'")[1])["url"] == base + ROUTE + "mcp"
+    # a link from the earlier sign-in page: ?next=<Arlo page>; anything else is ignored
+    pg.goto(base + FRONT + "?next=" + "/" + ROUTE + "admin")
+    pg.wait_for_url(base + FRONT + "admin")
+    pg.goto(base + FRONT + "?next=https://example.com/")
+    pg.wait_for_url(base + FRONT)
+
+
+def test_questions_keep_their_link_and_citations_open_in_a_new_tab(platform, base):
+    pg = platform
+    pg.state["session"] = True
+    final = {"type": "final", "answer": "Use an edge index [1](https://docs.example.com/edge) or see [2](doc/abc).",
+             "sources": [{"url": "https://docs.example.com/edge", "title": "Edge indexes"}]}
+    pg.route("**/api/ask/stream", lambda route: route.fulfill(
+        content_type="text/event-stream", body="data: " + json.dumps(final) + "\n\n"))
+    pg.context.route("https://docs.example.com/**", lambda route: route.fulfill(body="the cited page"))
+    pg.goto(base + FRONT)
+    app = arlo_frame(pg)
+    app.locator("#q").fill("What is an edge index?")
+    app.locator("#q").press("Enter")
+    app.locator("#answer a").first.wait_for()
+    pg.wait_for_url(base + FRONT + "?q=What+is+an+edge+index%3F")
+    assert pg.title() == "What is an edge index? – Ask Arlo"
+    links = app.locator("#answer a").evaluate_all("els => els.map(a => [a.textContent, a.target, a.rel])")
+    assert links == [["1", "_blank", "noopener"], ["2", "_blank", "noopener"]]
+    with pg.context.expect_page() as opened:
+        app.locator("#answer a").first.click()
+    assert opened.value.url == "https://docs.example.com/edge"
+    assert pg.url.startswith(base + FRONT + "?q=")          # Arlo did not move
+    pg.reload()                                             # the link reruns the question
+    arlo_frame(pg).locator("#answer a").first.wait_for()

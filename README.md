@@ -73,7 +73,8 @@ The image (`Dockerfile`) is built by GitHub Actions on every push to `main` and 
 ## Run it on the data platform (recommended)
 
 Arlo runs as one long-lived Container Manager service ("bring your own container"), registered as an App:
-the web UI and API under `https://<platform>:8529/_service/uds/_db/arlo/arlo/`, and the **weekly sync built in**
+the web UI at `https://<platform>:8529/_db/arlo/arlo/` (a sign-in page that shows Arlo), the API and MCP under
+`https://<platform>:8529/_service/uds/_db/arlo/arlo/`, and the **weekly sync built in**
 (Saturday 08:00 UTC (midnight Pacific)). It needs no volume and no Kubernetes access: the corpus state is kept in the `arlo`
 database, and each sync runs the latest code from `main`. See **[deploy/byoc/README.md](deploy/byoc/README.md)**:
 

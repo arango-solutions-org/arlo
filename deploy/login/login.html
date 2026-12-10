@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in – Ask Arlo</title>
+<title>Ask Arlo</title>
 <style>
 :root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#5f6b7a; --border:#dde2e8; --accent:#5a8f3c; --accent-ink:#fff; --bad:#a33030; }
 @media (prefers-color-scheme: dark) {
@@ -25,10 +25,13 @@ button { font:inherit; font-weight:600; border:1px solid var(--accent); backgrou
 button:disabled { opacity:.5; cursor:default; }
 #error { color:var(--bad); font-size:13px; min-height:1em; margin:0; }
 p.note { font-size:13px; color:var(--muted); text-align:center; margin:16px 0 0; }
+iframe { position:fixed; inset:0; width:100%; height:100%; border:0; background:var(--bg); }
+[hidden] { display:none !important; }
 </style>
 </head>
 <body>
-<main>
+<iframe id="app" title="Ask Arlo" hidden></iframe>
+<main id="signin">
   <h1>Ask <b>Arlo</b></h1>
   <p class="sub">Sign in with your data platform login.</p>
   <form id="form" hidden>
@@ -40,26 +43,75 @@ p.note { font-size:13px; color:var(--muted); text-align:center; margin:16px 0 0;
   <p class="note" id="note">Checking your session…</p>
 </main>
 <script>
-// Where Arlo lives: /_service/uds/_db/<db>/arlo/ beside this page at /_db/<db>/arlo/.
+// This page is Arlo's address on the platform: /_db/<db>/arlo/<page> here shows Arlo's page
+// /_service/uds/_db/<db>/arlo/<page> (the platform's route to Arlo) in a frame, and the sign-in
+// form whenever the platform session is missing or has run out. The address bar never shows the
+// route itself, which answers a bare {"message":"Unauthorized"} without a session.
+const SERVICE = "/_service/uds";
 const db = (location.pathname.match(/^\/_db\/([^/]+)\//) || [, "arlo"])[1];
-const app = `/_service/uds/_db/${db}/arlo/`;
-// Go back to the Arlo page that sent the user here, but only to a page of this database's
-// platform services on this host (never to another site).
-const next = (() => {
-  const n = new URLSearchParams(location.search).get("next") || "";
+const root = `/_db/${db}/arlo/`;   // this page
+const app = SERVICE + root;        // Arlo
+const $ = id => document.getElementById(id);
+const frame = $("app");
+
+// Links made before this page framed Arlo: ?next=<Arlo page>. Only pages of Arlo on this host.
+(() => {
+  const n = new URLSearchParams(location.search).get("next");
+  if (!n) return;
+  let to = root;
   try {
     const u = new URL(n, location.origin);
-    if (u.origin === location.origin && u.pathname.startsWith(`/_service/uds/_db/${db}/`)) return u.pathname + u.search + u.hash;
+    if (u.origin === location.origin && u.pathname.startsWith(app)) to = u.pathname.slice(SERVICE.length) + u.search + u.hash;
   } catch {}
-  return app;
+  history.replaceState(null, "", to);
 })();
-const $ = id => document.getElementById(id);
-const showForm = () => { $("note").textContent = "Same login as the data platform."; $("form").hidden = false; $("username").focus(); };
+if (!location.pathname.startsWith(root)) history.replaceState(null, "", root);  // /_db/<db>/arlo without the slash
 
-// Already signed in to the platform (here or in its UI)? Go straight on.
-fetch(app, { method: "GET", cache: "no-store" })
-  .then(r => r.ok ? location.replace(next) : showForm())
-  .catch(showForm);
+// The Arlo page for this page's address
+const target = () => SERVICE + location.pathname + location.search + location.hash;
+const signedIn = () => fetch(app, { cache: "no-store" }).then(r => r.ok).catch(() => false);
+
+function showArlo() {
+  $("signin").hidden = true;
+  frame.hidden = false;
+  // replace(): signing in adds no step to the Back button
+  if (frame.contentWindow) frame.contentWindow.location.replace(target()); else frame.src = target();
+}
+function showForm(note) {
+  frame.hidden = true;
+  document.title = "Sign in – Ask Arlo";
+  $("note").textContent = note || "Same login as the data platform.";
+  $("form").hidden = false; $("signin").hidden = false;
+  $("form").querySelector("button").disabled = false;
+  $("password").value = "";
+  ($("username").value ? $("password") : $("username")).focus();
+}
+
+// Arlo's pages (static/nav.js) say where they are, and when the platform refuses them.
+addEventListener("message", e => {
+  if (e.origin !== location.origin || e.source !== frame.contentWindow || !e.data) return;
+  if (e.data.arlo === "location" && String(e.data.url).startsWith(app)) {
+    history.replaceState(null, "", e.data.url.slice(SERVICE.length));
+    if (!frame.hidden) document.title = e.data.title || "Ask Arlo";
+  } else if (e.data.arlo === "signin") {
+    showForm("Your session has ended. Sign in to continue.");
+  }
+});
+// A link followed inside the frame after the session ended shows the gateway's bare 401 (JSON,
+// not one of Arlo's pages): show the form instead.
+frame.addEventListener("load", async () => {
+  let type = "";
+  try {
+    type = frame.contentDocument.contentType;
+    const at = frame.contentWindow.location;   // sign-in comes back to the page that was asked for
+    if (at.pathname.startsWith(app)) history.replaceState(null, "", at.pathname.slice(SERVICE.length) + at.search + at.hash);
+  } catch {}
+  if (frame.hidden || type === "text/html") return;
+  if (!await signedIn()) showForm("Your session has ended. Sign in to continue.");
+});
+
+// Already signed in to the platform (here or in its UI)? Straight to Arlo.
+signedIn().then(ok => ok ? showArlo() : showForm());
 
 $("form").onsubmit = async e => {
   e.preventDefault();
@@ -74,7 +126,7 @@ $("form").onsubmit = async e => {
       const body = await res.json().catch(() => ({}));
       throw new Error(res.status === 401 ? "Wrong username or password." : (body.message || body.errorMessage || `Sign-in failed (${res.status}).`));
     }
-    location.replace(next);
+    showArlo();
   } catch (err) {
     $("error").textContent = err.message;
     $("password").select();

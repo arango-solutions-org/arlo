@@ -175,7 +175,7 @@
   <table>
     <tr><th>From → to</th><th>How</th></tr>
     <tr><td>Browser → Arlo</td><td>The sign-in page (a small Foxx service ArangoDB serves without a login) signs in with the
-      platform's own <code>POST /_login</code>; the session cookie lasts an hour, then pages send you back to sign in.
+      platform's own <code>POST /_login</code>; the session cookie lasts an hour, then the sign-in form comes back at the same address.
       <span class="chip warn">Foxx is removed in ArangoDB 4.0</span> prod.demo runs 3.12, where it still works; the page has to move before a 4.x upgrade.</td></tr>
     <tr><td>Claude Code → Arlo</td><td>The <a href="mcp-setup">auth script</a> gets a platform JWT (1 hour) from
       <code>POST /_open/auth</code> with a read-only user (<code>arlo-reader</code>); Claude Code sends it on every
@@ -192,10 +192,7 @@ const $ = id => document.getElementById(id);
 const esc = s => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
 const day = iso => iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "–";
 const num = n => (n || 0).toLocaleString();
-function signIn() {
-  const m = location.pathname.match(/^\/_service\/uds\/_db\/([^/]+)\//);
-  if (m) location.href = `/_db/${m[1]}/arlo/?next=` + encodeURIComponent(location.pathname + location.search);
-}
+function signIn() { window.arloSignIn && arloSignIn(); }
 async function get(path) {
   const res = await fetch(path);
   if (res.status === 401) { signIn(); throw new Error("sign-in needed"); }

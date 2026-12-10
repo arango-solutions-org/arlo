@@ -114,14 +114,14 @@ const FLOWS = {
 // ------------------------------------------------------------------ details (pop-up)
 const D = {
   browser: { tag: "People", what: "Arango employees using Arlo's pages: Ask, Admin (curators: sources, sync, review queue), API docs, MCP setup and this page.",
-    items: ["The link to share is the sign-in page, /_db/arlo/arlo/: it opens Arlo once you're signed in"] },
+    items: ["Arlo's address is the sign-in page, /_db/arlo/arlo/: it shows Arlo once you're signed in"] },
   claude: { tag: "People", what: "Claude Code connects straight to Arlo's /mcp endpoint, with no local MCP server. A local stdio server would cost about 60 MB per open session.",
     items: ["Tools: search_arango_docs, get_document, find_documents, feature_history, list_versions", "Setup: the MCP page"], link: ["MCP setup", "mcp-setup"] },
   helper: { tag: "Laptop", what: "A short shell script that Claude Code runs as its headersHelper: when it connects, and again after a 401. It prints {\"Authorization\": \"bearer <JWT>\"}.",
     items: ["Password from the macOS Keychain (item arlo-mcp), or ARLO_API_PASSWORD", "User arlo-reader: read-only", "Runs in about 0.6 s, then exits"], link: ["The script, line by line", "mcp-setup"] },
   gateway: { tag: "Platform", what: "The platform's gateway authenticates every request to a /_service/... route before it reaches Arlo. It accepts a platform session cookie or a platform JWT; it doesn't accept Basic auth.",
     items: ["Requests without a login get 401 and never reach Arlo", "Session cookie and JWT: 1 hour each", "Passes streaming responses through (server-sent events)"] },
-  signin: { tag: "Platform · Foxx", warn: true, what: "A small Foxx service in the arlo database, served by ArangoDB without a login. It signs in with the platform's POST /_login and sends you on to Arlo; after the hour is up, Arlo's pages send you back here.",
+  signin: { tag: "Platform · Foxx", warn: true, what: "A small Foxx service in the arlo database, served by ArangoDB without a login. It is Arlo's address: it signs in with the platform's POST /_login and shows Arlo in a frame; after the hour is up, the sign-in form comes back at the same address.",
     items: ["Foxx is removed in ArangoDB 4.0. prod.demo runs 3.12, where it still works", "Before a 4.x upgrade, it has to move. The documented replacement for Foxx is the Container Manager"] },
   api: { tag: "Arlo", what: "Arlo's web service (FastAPI) on the platform's Container Manager: the pages, the REST API (/api/...) and the MCP endpoint (/mcp, stateless streamable HTTP).",
     items: ["Runs as arlo_user: read and write on the arlo database only", "MCP tools call the query code in the same process"], link: ["API docs", "api/docs"] },

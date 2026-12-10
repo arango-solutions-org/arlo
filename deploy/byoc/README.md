@@ -4,8 +4,8 @@ Arlo runs as one long-lived service of the platform, registered as an App:
 
 | | |
 |---|---|
-| Ask Arlo | `https://<platform>:8529/_service/uds/_db/arlo/arlo/` |
-| Admin (sources, sync, review) | `https://<platform>:8529/_service/uds/_db/arlo/arlo/admin` |
+| Ask Arlo | `https://<platform>:8529/_db/arlo/arlo/` (the [sign-in page](#sign-in-page), which shows Arlo) |
+| Admin (sources, sync, review) | `https://<platform>:8529/_db/arlo/arlo/admin` |
 | Apps catalog | **Applications → All apps → Arlo** |
 | Weekly sync | inside the service, Saturday 08:00 UTC (midnight Pacific) (`ARLO_SYNC_SCHEDULE`) |
 | Claude Code (MCP) | `https://<platform>:8529/_service/uds/_db/arlo/arlo/mcp`, straight to the service (below) |
@@ -58,7 +58,7 @@ started; the first page answers about a minute later.
 
 ## 3. Check it
 
-1. Open `.../_service/uds/_db/arlo/arlo/` (or **Apps → Arlo**) and ask a question.
+1. Open `.../_db/arlo/arlo/` (or **Apps → Arlo**) and ask a question.
 2. On the admin page, next to **Sync now**: `Scheduled: 0 8 * * 6 (UTC), next <Saturday>`.
 3. After the first Saturday: **Recent runs** on the admin page lists a run with trigger
    `schedule`; its log is in the service's log as lines starting with `sync |`.
@@ -73,10 +73,17 @@ sign-in page, a small Foxx service in the Arlo database that ArangoDB serves wit
 deploy/login/install.sh            # once, and after changing deploy/login/ (--remove to uninstall)
 ```
 
-Share **`https://<platform>:8529/_db/arlo/arlo/`** as Arlo's link. It signs in with the platform's
-own `POST /_login` (the same session cookie the platform UI uses) and opens Arlo, or opens Arlo
-directly if the browser is already signed in. The session lasts an hour; after that Arlo's pages
-send people back to the sign-in page, which returns them to the page (and question) they were on.
+**`https://<platform>:8529/_db/arlo/arlo/`** is Arlo's address, and the only one people see: the
+page shows Arlo in a frame (`/_db/arlo/arlo/<page>` shows Arlo's `<page>`, and a question keeps its
+`?q=` link), so the address bar never holds the platform's route, which answers the bare
+`Unauthorized` once the session is gone. It signs in with the platform's own `POST /_login` (the
+same session cookie the platform UI uses), or shows Arlo at once if the browser is already signed
+in. The session lasts an hour; after that, a reload or the next click shows the sign-in form at the
+same address and returns to the same page. A page opened on the platform's route itself (an old
+link, **Apps → Arlo**) moves to this address. Programs (MCP, the API) keep using the route.
+
+After changing `src/arlo/web/nav.js` or `deploy/login/`, deploy the service first and then run
+`deploy/login/install.sh`: Arlo's pages only move to the sign-in page when it is the current one.
 
 ## 4. Claude Code (MCP)
 

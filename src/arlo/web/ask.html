@@ -130,13 +130,14 @@
 const $ = id => document.getElementById(id);
 const esc = s => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
 const md = t => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(t || "")) : `<p>${esc(t)}</p>`;
+// Citations and every other link in an answer open in a new tab: the answer stays open.
+if (window.DOMPurify) DOMPurify.addHook("afterSanitizeAttributes", node => {
+  if (node.tagName === "A" && node.hasAttribute("href")) { node.setAttribute("target", "_blank"); node.setAttribute("rel", "noopener"); }
+});
 let busy = false;
 // On the platform, a 401 means the platform session has expired (the gateway, not Arlo, answers it):
-// sign in again on Arlo's sign-in page (deploy/login), which comes back to this page.
-function signIn() {
-  const m = location.pathname.match(/^\/_service\/uds\/_db\/([^/]+)\//);
-  if (m) location.href = `/_db/${m[1]}/arlo/?next=` + encodeURIComponent(location.pathname + location.search);
-}
+// sign in again on Arlo's sign-in page (deploy/login, through static/nav.js), which comes back to this page.
+function signIn() { window.arloSignIn && arloSignIn(); }
 
 fetch("api/versions").then(r => r.status === 401 ? signIn() : r.ok ? r.json() : null).then(v => {
   if (!v) return;

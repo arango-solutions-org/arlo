@@ -103,10 +103,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
-function signIn() {
-  const m = location.pathname.match(/^\/_service\/uds\/_db\/([^/]+)\//);
-  if (m) location.href = `/_db/${m[1]}/arlo/?next=` + encodeURIComponent(location.pathname + location.search);
-}
+function signIn() { window.arloSignIn && arloSignIn(); }
 const mcpUrl = new URL("mcp", location.href).href;
 const script = "~/.claude/arlo-mcp-auth.sh";
 const commands = {
