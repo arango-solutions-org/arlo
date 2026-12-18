@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .corpus import Corpus
 from .documents import file_name_for, file_to_markdown, now_iso, sketch, sketch_similarity, slugify
-from .fetchers import confluence_page_id, fetch_url
+from .fetchers import confluence_page_id, confluence_space_key, fetch_url
 from .settings import Settings, get_settings
 from .store import DatabaseMissing, get_db
 
@@ -78,7 +78,7 @@ def target_source(url: str, settings: Settings) -> str:
     from .registry import load_registry
 
     registry = load_registry(settings.sources_file, _links_db(settings))
-    wanted = "confluence" if confluence_page_id(url, settings) else "links"
+    wanted = "confluence" if confluence_page_id(url, settings) or confluence_space_key(url, settings) else "links"
     for kind in (wanted, "links"):
         for source in registry.sources:
             if source.type == kind and source.enabled:
@@ -137,9 +137,70 @@ def near_duplicates(settings: Settings, text: str, exclude_source: str = "", exc
     return sorted(hits, key=lambda h: -h["similarity"])[:limit]
 
 
+def _confluence_listing(url: str, include_children: bool, settings: Settings) -> dict | None:
+    """
+    A Confluence space URL, or a page URL with its child pages: what it takes in, for the review queue.
+    {scope: space|tree, space|page_id, pages, titles, title, url, native_id, preview, chars}. None: a single page or another URL.
+    """
+    key = confluence_space_key(url, settings)
+    page_id = confluence_page_id(url, settings)
+    if not key and not (page_id and include_children):
+        if include_children:
+            raise ReviewError("\"Include child pages\" works for Confluence pages and spaces only.")
+        return None
+    from .connectors.atlassian import AtlassianClient
+
+    client = AtlassianClient(settings)
+    if key:
+        space = client.confluence_space(key)
+        key = space.get("key", key)
+        pages = client.confluence_space_pages(key)
+        info = {"scope": "space", "space": key, "title": f"Confluence space {key}: {space.get('name', '')}".rstrip(": "),
+                "url": f"{client.base}/wiki/spaces/{key}", "native_id": f"confluence-space:{key}"}
+        head = ""
+    else:
+        page = client.confluence_page(page_id)
+        title, body = client.confluence_page_markdown(page)
+        pages = [page, *client.confluence_descendants(page_id)]
+        info = {"scope": "tree", "page_id": str(page_id), "title": f"{title} (and its child pages)",
+                "url": client.confluence_url(page), "native_id": f"confluence:{page_id}"}
+        head = body[:2000] + "\n\n"
+    titles = [p.get("title", "") for p in pages]
+    shown = "\n".join(f"- {t}" for t in titles[:60]) + (f"\n- ... and {len(titles) - 60} more" if len(titles) > 60 else "")
+    info.update(pages=len(pages), preview=f"{head}{len(pages)} page{'s' if len(pages) != 1 else ''}:\n{shown}", chars=0)
+    return info
+
+
 def submit_url(url: str, submitted_by: str = "", category: str = "internal", version: str = "", note: str = "",
-               settings: Settings | None = None) -> dict:
+               settings: Settings | None = None, include_children: bool = False) -> dict:
     settings = settings or get_settings()
+    listing = _confluence_listing(url, include_children, settings)
+    if listing:
+        item = {
+            "_key": uuid.uuid4().hex[:16],
+            "kind": "url",
+            "url": listing["url"],
+            "native_id": listing["native_id"],
+            "title": listing["title"],
+            "preview": listing["preview"],
+            "chars": 0,
+            "confluence": {k: listing[k] for k in ("scope", "space", "page_id", "pages") if k in listing},
+            "category": category,
+            "version": version,
+            "note": note,
+            "submitted_by": submitted_by,
+            "submitted_at": now_iso(),
+            "status": "pending",
+            "duplicates": [],
+        }
+        if listing["scope"] == "space":
+            have = [m for m in Corpus(settings.corpus_dir).documents.values()
+                    if f"/spaces/{listing['space']}/" in str(m.get("url", ""))]
+            if have:
+                item["already_in_arlo"] = {"doc_id": listing["native_id"],
+                                           "source": f"{have[0].get('source')} ({len(have)} pages of this space)"}
+        get_db(settings).collection("arlo_review").insert(item)
+        return item
     fetched = fetch_url(url, settings)
     if not fetched.body.strip():
         raise ReviewError("The page has no text content.")
@@ -218,10 +279,14 @@ def approve(key: str, approved_by: str = "admin", settings: Settings | None = No
     if item["kind"] == "url":
         source = target_source(item["url"], settings)
         links = [l for l in curated_links(settings) if l.get("doc_id") != item["native_id"]]
+        conf = item.get("confluence") or {}
         links.append({
             "url": item["url"], "doc_id": item["native_id"], "title": item["title"], "category": item["category"],
             "version": item.get("version", ""), "source": source, "internal": True, "added_at": now_iso(),
             "approved_by": approved_by, "submitted_by": item.get("submitted_by", ""),
+            # A Confluence space, or a page with every page below it (else a single page or URL).
+            **({"scope": conf["scope"], "space": conf.get("space", ""), "include_children": conf["scope"] == "tree"}
+               if conf else {}),
         })
         save_curated_links(links, settings)
         doc_id = item["native_id"]

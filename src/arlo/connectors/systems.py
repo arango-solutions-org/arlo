@@ -87,7 +87,7 @@ class ConfluenceConnector(Connector):
 
     def entries(self) -> list[dict]:
         """Every space and page entry, with the source's defaults filled in: {kind, key|id, ...}."""
-        from ..fetchers import confluence_page_id
+        from ..fetchers import confluence_page_id, confluence_space_key
         from ..review import links_for
 
         defaults = {k: self.opt(k) for k in ("title_match", "modified_within_days", "include_children") if self.opt(k)}
@@ -98,13 +98,25 @@ class ConfluenceConnector(Connector):
         for spec in self.opt("pages") or []:
             spec = {"id": spec} if isinstance(spec, (str, int)) else dict(spec)
             entries.append({**defaults, **spec, "kind": "page", "id": str(spec["id"])})
+        listed_spaces = {e["key"] for e in entries if e["kind"] == "space"}
         for link in links_for(self.source, self.settings):  # picked on purpose: no filters
+            approved = {"approved": True, "title": link.get("title", ""), "url": link.get("url", ""),
+                        "internal": link.get("internal", True), **{k: link[k] for k in self.FIELDS if link.get(k)}}
+            key = link.get("space") if link.get("scope") == "space" else confluence_space_key(link.get("url", ""), self.settings)
+            if key:
+                if key not in listed_spaces:  # a space in the registry keeps its own settings
+                    listed_spaces.add(key)
+                    entries.append({**approved, "kind": "space", "key": key})
+                continue
             page_id = confluence_page_id(link.get("url", ""), self.settings)
             if page_id:
-                entries.append({"kind": "page", "id": page_id, "approved": True, "title": link.get("title", ""),
-                                "url": link.get("url", ""), "internal": link.get("internal", True),
-                                **{k: link[k] for k in self.FIELDS if link.get(k)}})
+                entries.append({**approved, "kind": "page", "id": page_id,
+                                "include_children": bool(link.get("include_children"))})
         return entries
+
+    @staticmethod
+    def entry_id(entry: dict) -> str:
+        return f"space:{entry['key']}" if entry["kind"] == "space" else f"page:{entry['id']}"
 
     def collect(self) -> CollectResult:
         client = AtlassianClient(self.settings)
@@ -112,7 +124,11 @@ class ConfluenceConnector(Connector):
         result = CollectResult(present_ids=set())
 
         def take(page: dict, entry: dict) -> None:
-            if str(page["id"]) not in listing and self._wanted(page, entry):
+            if str(page["id"]) in listing:
+                return
+            if entry.get("modified_within_days") and not (page.get("version") or {}).get("createdAt"):
+                page = client.confluence_page(str(page["id"]))  # a child listing has no edit date to filter on
+            if self._wanted(page, entry):
                 listing[str(page["id"])] = (page, entry)
 
         for entry in self.entries():
@@ -122,8 +138,8 @@ class ConfluenceConnector(Connector):
                         take(page, entry)
                     continue
                 take(client.confluence_page(entry["id"]), entry)
-                if entry.get("include_children"):
-                    for child in client.confluence_children(entry["id"]):
+                if entry.get("include_children"):  # every page below it, not only the direct children
+                    for child in client.confluence_descendants(entry["id"]):
                         take(child, entry)
             except Exception as exc:
                 what = f"space {entry['key']}" if entry["kind"] == "space" else f"page {entry['id']}"
@@ -135,10 +151,14 @@ class ConfluenceConnector(Connector):
             result.present_ids.add(doc_id)
             version = str((page.get("version") or {}).get("number", ""))
             known = self.known.get(doc_id)
-            if known and known.get("extra", {}).get("Confluence version") == version and not self.full:
-                continue
+            full_page = page if (page.get("body") or {}).get("storage") else None
             try:
-                full_page = page if (page.get("body") or {}).get("storage") else client.confluence_page(page_id)
+                if not version:  # child listings carry no version: read the page to know whether it changed
+                    full_page = client.confluence_page(page_id)
+                    version = str((full_page.get("version") or {}).get("number", ""))
+                if known and known.get("extra", {}).get("Confluence version") == version and not self.full:
+                    continue
+                full_page = full_page or client.confluence_page(page_id)
                 title, body = client.confluence_page_markdown(full_page)
             except Exception as exc:
                 result.errors.append(f"page {page_id}: {exc}")
@@ -156,7 +176,7 @@ class ConfluenceConnector(Connector):
                     body=body,
                     url=client.confluence_url(full_page),
                     last_modified=(full_page.get("version") or {}).get("createdAt", ""),
-                    extra={"Confluence version": version},
+                    extra={"Confluence version": version, "_entry": self.entry_id(entry)},  # "_": not content
                     **fields,
                 )
             )

@@ -47,6 +47,18 @@ def confluence_page_id(url: str, settings: Settings | None = None) -> str:
     return match.group(1) if match else ""
 
 
+def confluence_space_key(url: str, settings: Settings | None = None) -> str:
+    """The space key of a Confluence space URL (/wiki/spaces/KEY, /overview, ...), or "" (also for a page URL)."""
+    parsed = urlparse(str(url).strip())
+    base = getattr(settings, "atlassian_base_url", "") if settings else ""
+    if not (parsed.netloc.lower().endswith(".atlassian.net") or (base and str(url).startswith(base))):
+        return ""
+    if confluence_page_id(url, settings):
+        return ""
+    match = re.match(r"/wiki/spaces/([^/?#]+)", parsed.path)
+    return match.group(1) if match else ""
+
+
 def fetch_url(url: str, settings: Settings) -> Fetched:
     url = url.strip()
     parsed = urlparse(url)

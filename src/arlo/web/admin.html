@@ -34,11 +34,12 @@
 
   <section class="panel">
     <h2>Add document</h2>
-    <p class="small muted">New documents wait in the review queue until approved. GitHub, Jira, Confluence and Google Drive links are fetched through their APIs with Arlo's configured credentials.</p>
+    <p class="small muted">New documents wait in the review queue until approved. GitHub, Jira, Confluence and Google Drive links are fetched through their APIs with Arlo's configured credentials. A Confluence <b>space</b> link (…/wiki/spaces/KEY/…) adds the whole space; a Confluence <b>page</b> link with <b>Include child pages</b> adds the page and every page below it. Both are kept up to date on every sync.</p>
     <div class="row">
       <div class="grow"><label for="add-url">Link</label><input id="add-url" type="url" placeholder="https://…" style="width:100%"></div>
       <div><label for="add-url-cat">Category</label><select id="add-url-cat" class="cat"></select></div>
       <div><label for="add-url-ver">Version (optional)</label><input id="add-url-ver" size="6" placeholder="3.12"></div>
+      <div><label class="check" title="A Confluence page with every page below it. A Confluence space link always takes the whole space."><input id="add-url-children" type="checkbox"> Include child pages</label></div>
       <button id="add-url-btn">Add link</button>
     </div>
     <div class="row" style="margin-top:12px">
@@ -126,7 +127,7 @@ async function loadSources() {
   const linkInfo = l => {
     const bits = [];
     if (l.kind === "space") bits.push(l.scope === "all pages" ? `includes all ${plural(l.pages ?? 0, "page")}` : `${plural(l.pages ?? 0, "page")}, filtered`);
-    if (l.kind === "page") bits.push(l.children ? "page and its child pages" : "page");
+    if (l.kind === "page") bits.push(l.children ? `page and its child pages: ${plural(l.pages ?? 0, "page")}` : "page");
     if (l.approved) bits.push("approved on this page");
     if (l.kind === "link") bits.push(l.internal ? "internal" : "public");
     return `${bits.length ? ` <span class="muted">(${bits.map(esc).join(", ")})</span>` : ""}${
@@ -176,9 +177,9 @@ async function loadReview() {
     const already = it.already_in_arlo ? `<div class="chip warn">Already in Arlo from ${esc(it.already_in_arlo.source)}</div>` : "";
     const what = it.kind === "url" ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a>` : esc(it.filename);
     return `<div class="review-item">
-      <div><b>${esc(it.title)}</b> <span class="chip">${esc(it.kind)}</span><span class="chip">${esc(it.category)}</span>
+      <div><b>${esc(it.title)}</b> <span class="chip">${esc(it.confluence ? (it.confluence.scope === "space" ? "Confluence space" : "Confluence page + child pages") : it.kind)}</span><span class="chip">${esc(it.category)}</span>
         ${it.version ? `<span class="chip">${esc(it.version)}</span>` : ""}${it.replaces ? `<span class="chip warn">replaces ${esc(it.replaces)}</span>` : ""}</div>
-      <div class="small muted">${what} · ${it.chars.toLocaleString()} characters · added ${when(it.submitted_at)}</div>
+      <div class="small muted">${what} · ${it.confluence ? `${it.confluence.pages.toLocaleString()} page${it.confluence.pages === 1 ? "" : "s"}` : `${it.chars.toLocaleString()} characters`} · added ${when(it.submitted_at)}</div>
       ${dups}${already}
       <div class="preview">${esc(it.preview)}</div>
       <div class="row"><button class="primary" data-approve="${it._key}">Approve</button>
@@ -238,8 +239,9 @@ $("sync-btn").onclick = async () => {
 $("add-url-btn").onclick = async () => {
   const url = $("add-url").value.trim(); if (!url) return;
   $("add-msg").textContent = "Fetching…";
-  try { await post("api/admin/review/url", { url, category: $("add-url-cat").value, version: $("add-url-ver").value });
-    $("add-url").value = ""; $("add-msg").innerHTML = `<span class="chip ok">Added to the review queue.</span>`; loadReview(); }
+  try { await post("api/admin/review/url", { url, category: $("add-url-cat").value, version: $("add-url-ver").value,
+                                             include_children: $("add-url-children").checked });
+    $("add-url").value = ""; $("add-url-children").checked = false; $("add-msg").innerHTML = `<span class="chip ok">Added to the review queue.</span>`; loadReview(); }
   catch (e) { $("add-msg").innerHTML = `<span class="chip bad">${esc(e.message)}</span>`; }
 };
 $("add-file-btn").onclick = async () => {

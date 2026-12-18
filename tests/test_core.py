@@ -1089,3 +1089,107 @@ def test_thin_partition_fallback_is_a_note_not_an_error():
     assert loaded == ["d1"] and todo == []
     assert not any(l.lstrip().startswith("!") for l in lines), lines
     assert any("too thin" in l for l in lines)
+
+
+# ---------------------------------------------------------------------------- Confluence spaces and page trees from the admin page
+from arlo.connectors.atlassian import AtlassianClient as _RealAtlassianClient  # noqa: E402
+
+_REAL_DESCENDANTS = _RealAtlassianClient.confluence_descendants
+
+
+class _FakeConfluence:
+    """Space PMC: home (1) > a (2) > b (3); listings without versions, as the children endpoint answers."""
+    base = "https://x.atlassian.net"
+    pages = {"1": ("Home", 4), "2": ("A", 2), "3": ("B", 7)}
+    tree = {"1": ["2"], "2": ["3"], "3": []}
+
+    def __init__(self, settings=None):
+        self.page_reads = []
+
+    def confluence_space(self, key):
+        return {"id": "99", "key": key, "name": "Product Management Communications"}
+
+    def confluence_space_pages(self, key):
+        return [{"id": i, "title": t, "version": {"number": v, "createdAt": "2026-12-01T00:00:00Z"}} for i, (t, v) in self.pages.items()]
+
+    def confluence_children(self, page_id):
+        return [{"id": c, "title": self.pages[c][0], "status": "current"} for c in self.tree[str(page_id)]]
+
+    def confluence_descendants(self, page_id, limit=5000):
+        return _REAL_DESCENDANTS(self, page_id, limit)  # the real walk, over this fake's children
+
+    def confluence_page(self, page_id):
+        self.page_reads.append(str(page_id))
+        title, version = self.pages[str(page_id)]
+        return {"id": str(page_id), "title": title, "version": {"number": version, "createdAt": "2026-12-01T00:00:00Z"},
+                "body": {"storage": {"value": f"<p>{title} text</p>"}}, "_links": {"webui": f"/spaces/PMC/pages/{page_id}"}}
+
+    def confluence_page_markdown(self, page):
+        return page["title"], page["body"]["storage"]["value"]
+
+    def confluence_url(self, page):
+        return f"{self.base}/wiki/spaces/PMC/pages/{page['id']}"
+
+
+def test_confluence_space_key():
+    from arlo.fetchers import confluence_space_key
+
+    assert confluence_space_key("https://x.atlassian.net/wiki/spaces/PMC/overview?xpis=eyJ") == "PMC"
+    assert confluence_space_key("https://x.atlassian.net/wiki/spaces/PMC") == "PMC"
+    assert confluence_space_key("https://x.atlassian.net/wiki/spaces/PMC/pages/123/Title") == ""  # a page
+    assert confluence_space_key("https://example.com/wiki/spaces/PMC") == ""
+
+
+def test_approved_space_and_page_tree_are_confluence_entries(tmp_path: Path, monkeypatch):
+    from arlo.connectors import systems
+    from arlo.connectors.systems import ConfluenceConnector
+    from arlo.registry import Source
+
+    settings = _link_settings(tmp_path, [
+        {"url": "https://x.atlassian.net/wiki/spaces/PMC", "doc_id": "confluence-space:PMC", "title": "Space PMC",
+         "category": "productplans", "source": "confluence", "scope": "space", "space": "PMC"},
+        {"url": "https://x.atlassian.net/wiki/spaces/TUP", "source": "confluence", "scope": "space", "space": "TUP"},
+        {"url": "https://x.atlassian.net/wiki/spaces/PMC/pages/1/Home", "doc_id": "confluence:1", "title": "Home",
+         "category": "internal", "source": "confluence", "scope": "tree", "include_children": True},
+    ])
+    source = Source(name="confluence", type="confluence", internal=True, options={"spaces": ["TUP"], "category": "productplans"})
+    entries = ConfluenceConnector(source, settings, {}, {}).entries()
+    assert [(e["kind"], e.get("key") or e.get("id"), e.get("approved", False)) for e in entries] == [
+        ("space", "TUP", False), ("space", "PMC", True), ("page", "1", True)]  # TUP: the registry's own entry wins
+    assert entries[2]["include_children"] and entries[2]["category"] == "internal"
+
+    # The page tree: every page below the page, each read once to learn its version; tagged with its entry.
+    fake = _FakeConfluence()
+    monkeypatch.setattr(systems, "AtlassianClient", lambda _s: fake)
+    tree_only = Source(name="confluence", type="confluence", internal=True, options={})
+    settings_tree = _link_settings(tmp_path, [{"url": "https://x.atlassian.net/wiki/spaces/PMC/pages/1/Home",
+                                               "source": "confluence", "scope": "tree", "include_children": True}])
+    result = ConfluenceConnector(tree_only, settings_tree, {}, {}).collect()
+    assert sorted(d.doc_id for d in result.documents) == ["confluence:1", "confluence:2", "confluence:3"]
+    assert {d.extra["Confluence version"] for d in result.documents} == {"4", "2", "7"}
+    assert {d.extra["_entry"] for d in result.documents} == {"page:1"}
+    assert "_entry" not in result.documents[0].render()  # bookkeeping, not content
+
+    # Next sync: nothing changed, so nothing is re-read beyond the version check.
+    known = {d.doc_id: d.metadata() for d in result.documents}
+    fake.page_reads.clear()
+    again = ConfluenceConnector(tree_only, settings_tree, {}, known).collect()
+    assert again.documents == [] and again.present_ids == set(known)
+
+
+def test_review_lists_a_space_and_a_page_tree(tmp_path: Path, monkeypatch):
+    import pytest
+
+    from arlo import review
+    from arlo.connectors import atlassian
+
+    monkeypatch.setattr(atlassian, "AtlassianClient", _FakeConfluence)
+    settings = _link_settings(tmp_path, [])
+    space = review._confluence_listing("https://x.atlassian.net/wiki/spaces/PMC/overview?x=1", False, settings)
+    assert (space["scope"], space["space"], space["pages"], space["native_id"]) == ("space", "PMC", 3, "confluence-space:PMC")
+    assert space["title"] == "Confluence space PMC: Product Management Communications" and "- B" in space["preview"]
+    tree = review._confluence_listing("https://x.atlassian.net/wiki/spaces/PMC/pages/1/Home", True, settings)
+    assert (tree["scope"], tree["page_id"], tree["pages"], tree["native_id"]) == ("tree", "1", 3, "confluence:1")
+    assert review._confluence_listing("https://x.atlassian.net/wiki/spaces/PMC/pages/1/Home", False, settings) is None
+    with pytest.raises(review.ReviewError):
+        review._confluence_listing("https://example.com/page", True, settings)

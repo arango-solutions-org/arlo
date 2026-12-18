@@ -404,6 +404,11 @@ def _source_links(source, settings, docs: dict | None = None) -> list[dict]:
         titles = {d.split(":", 1)[1]: m.get("title") for d, m in docs.items()}
         entries = CONNECTORS["confluence"](source, settings, {}, docs).entries()
         picked = {e["id"] for e in entries if e["kind"] == "page"}
+        by_entry: dict[str, int] = {}
+        for m in docs.values():
+            tag = (m.get("extra") or {}).get("_entry")
+            if tag:
+                by_entry[tag] = by_entry.get(tag, 0) + 1
         for entry in entries:
             if entry["kind"] == "space":
                 key = entry["key"]
@@ -411,13 +416,16 @@ def _source_links(source, settings, docs: dict | None = None) -> list[dict]:
                 pages = sum(1 for d, m in docs.items() if f"/spaces/{key}/" in str(m.get("url", ""))
                             and d.split(":", 1)[1] not in picked)
                 filtered = bool(entry.get("title_match") or entry.get("modified_within_days"))
-                add("space", f"{wiki}/spaces/{quote(key)}" if wiki else "", f"Space {key}", note=entry.get("note"),
-                    pages=pages, scope="filtered pages" if filtered else "all pages")
+                label = entry.get("title") if entry.get("approved") and entry.get("title") else f"Space {key}"
+                add("space", f"{wiki}/spaces/{quote(key)}" if wiki else entry.get("url", ""), label,
+                    note=entry.get("note"), pages=pages, scope="filtered pages" if filtered else "all pages",
+                    approved=bool(entry.get("approved")))
             else:
                 url = entry.get("url") or (f"{wiki}/pages/viewpage.action?pageId={quote(entry['id'])}" if wiki else "")
+                children = bool(entry.get("include_children"))
                 add("page", url, entry.get("title") or titles.get(entry["id"]) or f"Page {entry['id']}",
-                    note=entry.get("note"), children=bool(entry.get("include_children")),
-                    approved=bool(entry.get("approved")))
+                    note=entry.get("note"), children=children, approved=bool(entry.get("approved")),
+                    pages=by_entry.get(f"page:{entry['id']}") if children else None)
     elif source.type == "jira" and base and opt.get("jql"):
         add("search", f"{base}/issues/?jql={quote(str(opt['jql']))}", "Issues (JQL)")
     elif source.type == "gdrive":
@@ -545,6 +553,7 @@ class UrlSubmission(BaseModel):
     version: str = ""
     note: str = ""
     submitted_by: str = ""
+    include_children: bool = False  # a Confluence page with every page below it
 
 
 @app.get("/api/admin/review")
@@ -554,7 +563,11 @@ def admin_review(status: str | None = "pending"):
 
 @app.post("/api/admin/review/url")
 def admin_review_url(body: UrlSubmission):
-    return review.submit_url(body.url, body.submitted_by, body.category, body.version, body.note)
+    try:
+        return review.submit_url(body.url, body.submitted_by, body.category, body.version, body.note,
+                                 include_children=body.include_children)
+    except review.ReviewError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/admin/review/upload")

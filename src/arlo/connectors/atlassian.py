@@ -77,8 +77,26 @@ class AtlassianClient:
                 url = url[len(self.base) :]
         return items
 
+    def confluence_space(self, key: str) -> dict:
+        data = self.get("/wiki/api/v2/spaces", keys=key)
+        results = data.get("results", [])
+        if not results:
+            raise RuntimeError(f"Confluence space {key!r} not found (or the Atlassian login cannot see it)")
+        return results[0]
+
+    def confluence_descendants(self, page_id: str, limit: int = 5000) -> list[dict]:
+        """Every page below a page (children, their children, ...), parents first."""
+        found, queue, seen = [], [str(page_id)], {str(page_id)}
+        while queue and len(found) < limit:
+            for child in self.confluence_children(queue.pop(0)):
+                if str(child["id"]) not in seen and child.get("status", "current") == "current":
+                    seen.add(str(child["id"]))
+                    found.append(child)
+                    queue.append(str(child["id"]))
+        return found
+
     def confluence_space_pages(self, space_key: str) -> list[dict]:
-        space_id = self.confluence_space_id(space_key)
+        space_id = self.confluence_space(space_key)["id"]
         return self._paged(f"/wiki/api/v2/spaces/{space_id}/pages", limit=100, status="current")
 
     def confluence_children(self, page_id: str) -> list[dict]:
