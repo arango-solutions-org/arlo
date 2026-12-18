@@ -35,6 +35,7 @@ import threading
 import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from arango_ai_sdk.exceptions import DatabaseNotFoundError
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -370,6 +371,45 @@ def admin_status():
     }
 
 
+def _source_links(source, settings) -> list[dict]:
+    """The pages a source points at, for the admin page: [{label, url}] (repos, web pages, Confluence, curated links)."""
+    opt, links = source.options, []
+
+    def add(url, label=""):
+        if url and str(url).startswith(("http://", "https://")):
+            links.append({"url": str(url), "label": str(label or url)})
+
+    wiki = f"{settings.atlassian_base_url}/wiki" if settings.atlassian_base_url else ""
+    if source.type == "git":
+        add(str(opt.get("repo", "")).removesuffix(".git"), "Repository")
+        add(opt.get("base_url"), "Published at")
+    elif source.type == "web":
+        for url in opt.get("urls") or []:
+            add(url)
+        add(opt.get("sitemap"), "Sitemap")
+    elif source.type == "links":
+        links_file = Path(opt.get("file") or settings.curated_links_file)
+        try:
+            entries = json.loads(links_file.read_text(encoding="utf-8")) if links_file.is_file() else []
+        except (OSError, ValueError):
+            entries = []
+        for entry in entries:
+            add(entry.get("url"), entry.get("title"))
+    elif source.type == "confluence" and wiki:
+        for key in opt.get("spaces") or []:
+            add(f"{wiki}/spaces/{quote(str(key))}", f"Space {key}")
+        for page in opt.get("pages") or []:
+            add(f"{wiki}/pages/viewpage.action?pageId={quote(str(page))}", f"Page {page}")
+    elif source.type == "jira" and settings.atlassian_base_url and opt.get("jql"):
+        add(f"{settings.atlassian_base_url}/issues/?jql={quote(str(opt['jql']))}", "Issues (JQL)")
+    elif source.type == "gdrive":
+        for fid in opt.get("files") or []:
+            add(f"https://drive.google.com/file/d/{quote(str(fid))}/view", f"File {fid}")
+        for fid in opt.get("folders") or []:
+            add(f"https://drive.google.com/drive/folders/{quote(str(fid))}", f"Folder {fid}")
+    return links
+
+
 @app.get("/api/admin/sources")
 def admin_sources():
     settings = get_settings()
@@ -380,7 +420,7 @@ def admin_sources():
     stats = corpus.stats()["by_source"]
     return [
         {**s.as_dict(), "documents": stats.get(s.name, 0), "last_sync": corpus.cursor(s.name).get("last_sync"),
-         **({"live": describe(s)} if s.type == "mcp" else {})}
+         "links": _source_links(s, settings), **({"live": describe(s)} if s.type == "mcp" else {})}
         for s in registry.sources
     ]
 

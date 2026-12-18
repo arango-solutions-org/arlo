@@ -119,9 +119,19 @@ async function loadSources() {
       l.tools.length ? ` · tools: ${l.tools.map(esc).join(", ")}` : " · tools: every read-only tool"}</div>${
       l.use_for ? `<div class="small muted">Answers: ${esc(l.use_for)}</div>` : ""}${
       l.ready ? "" : `<div class="small"><span class="chip bad">missing setting${l.missing.length > 1 ? "s" : ""}: ${l.missing.map(esc).join(", ")}</span></div>`}`;
+  // The pages a source points at (repo, web pages, Confluence spaces, curated links): one or two inline,
+  // a longer list (and curated links, which grow) in a section opened on demand.
+  const linkItem = l => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`;
+  const links = s => {
+    const ls = s.links || [];
+    if (!ls.length) return s.type === "links" ? `<div class="small muted">No approved links yet.</div>` : "";
+    if (ls.length <= 2 && s.type !== "links") return `<div class="small">${ls.map(linkItem).join(" · ")}</div>`;
+    return `<details class="small src-links"><summary>${ls.length} link${ls.length > 1 ? "s" : ""}</summary><ul>${
+      ls.map(l => `<li>${linkItem(l)}${l.label !== l.url ? ` <span class="muted">${esc(l.url)}</span>` : ""}</li>`).join("")}</ul></details>`;
+  };
   $("sources").innerHTML = sources.map(s => `<tr>
     <td><input type="checkbox" data-src="${esc(s.name)}" ${s.enabled ? "checked" : ""}></td>
-    <td><b>${esc(s.name)}</b>${s.internal ? ' <span class="chip warn">internal</span>' : ""}<div class="small muted">${esc(s.description)}</div>${s.live ? live(s.live) : ""}</td>
+    <td><b>${esc(s.name)}</b>${s.internal ? ' <span class="chip warn">internal</span>' : ""}<div class="small muted">${esc(s.description)}</div>${links(s)}${s.live ? live(s.live) : ""}</td>
     <td>${s.type === "mcp" ? "<b>MCP</b>" : esc(s.type)}</td><td>${esc(s.owner)}</td><td>${esc(s.schedule)}</td>
     <td>${s.type === "mcp" ? "–" : s.documents}</td><td class="small">${s.type === "mcp" ? "live" : when(s.last_sync)}</td></tr>`).join("");
   document.querySelectorAll("[data-src]").forEach(cb => cb.onchange = async () => {

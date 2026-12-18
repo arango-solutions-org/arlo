@@ -906,3 +906,23 @@ def test_orchestrate_files_skips_unclustered_documents():
 
     p.comm = SimpleNamespace(send_request=no_match)
     assert p.orchestrate_files(["f1"]) == {"status": "nothing to orchestrate", "unmatched_file_ids": ["f1"]}
+
+
+# ---------------------------------------------------------------------------- admin: source links
+def test_admin_source_links(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from arlo.api import _source_links
+    from arlo.registry import Source
+
+    links_file = tmp_path / "curated_links.json"
+    links_file.write_text(json.dumps([{"url": "https://example.com/a", "title": "A"}, {"url": "not a url"}]))
+    settings = SimpleNamespace(atlassian_base_url="https://x.atlassian.net", curated_links_file=links_file)
+    get = lambda type_, **opt: _source_links(Source(name="s", type=type_, options=opt), settings)
+
+    assert get("git", repo="https://github.com/o/r.git") == [{"url": "https://github.com/o/r", "label": "Repository"}]
+    assert get("web", urls=["https://a.test/"])[0]["url"] == "https://a.test/"
+    assert get("links") == [{"url": "https://example.com/a", "label": "A"}]  # unsafe or bad URLs left out
+    assert [l["url"] for l in get("confluence", spaces=["TUP"], pages=["123"])] == [
+        "https://x.atlassian.net/wiki/spaces/TUP", "https://x.atlassian.net/wiki/pages/viewpage.action?pageId=123"]
+    assert get("dropfolder") == [] and get("mcp", url="https://mcp.test/") == []
