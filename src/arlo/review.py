@@ -4,7 +4,9 @@ until a curator approves them. Nothing is loaded without approval.
 
   URL      fetched straight away (with the configured credentials for GitHub,
            Jira, Confluence or Drive) so the curator sees a preview; on
-           approval it joins the curated-links source and is re-fetched on every sync
+           approval it joins the source that loads its kind: a Confluence page
+           the confluence source, any other URL the links source (curated-links).
+           Either re-fetches it on every sync
   upload   kept in data/uploads/ until approved; then moved into the drop folder
            with a sidecar giving it a stable ID. An upload can replace an
            earlier upload: it then keeps that upload's ID, so the old version's
@@ -22,11 +24,81 @@ from pathlib import Path
 
 from .corpus import Corpus
 from .documents import file_name_for, file_to_markdown, now_iso, sketch, sketch_similarity, slugify
-from .fetchers import fetch_url
+from .fetchers import confluence_page_id, fetch_url
 from .settings import Settings, get_settings
 from .store import DatabaseMissing, get_db
 
 DUPLICATE_THRESHOLD = 0.8
+
+# The approved links, in the database (arlo_categories, key "curated_links"): the service's disk is
+# scratch, wiped on every redeploy or restart, so a file alone loses them (and the next sync would
+# then drop their documents as deleted). The file data/curated_links.json is kept as a copy and is
+# what a setup without the database reads.
+LINKS_KEY = "curated_links"
+
+
+def _links_db(settings: Settings):
+    try:
+        return get_db(settings, create=False)
+    except Exception:  # noqa: BLE001 - no database (or no platform settings): the file answers
+        return None
+
+
+def curated_links(settings: Settings | None = None, path: Path | None = None) -> list[dict]:
+    """The approved links: the database copy, else the file."""
+    settings = settings or get_settings()
+    path = Path(path or settings.curated_links_file)
+    db = _links_db(settings)
+    if db is not None:
+        doc = db.collection("arlo_categories").get(LINKS_KEY)
+        if doc is not None:
+            return list(doc.get("links") or [])
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    except (OSError, ValueError):
+        return []
+
+
+def links_for(source, settings: Settings | None = None) -> list[dict]:
+    """
+    The approved links a source fetches: those approved into it ("source"). A link from before
+    sources were split by kind has none and belongs to the links source.
+    """
+    settings = settings or get_settings()
+    mine = []
+    for link in curated_links(settings, source.options.get("file")):
+        owner = link.get("source")
+        if owner == source.name or (not owner and source.type == "links"):
+            mine.append(link)
+    return mine
+
+
+def target_source(url: str, settings: Settings) -> str:
+    """The source an approved URL joins: an enabled confluence source for a Confluence page, else the links source."""
+    from .registry import load_registry
+
+    registry = load_registry(settings.sources_file, _links_db(settings))
+    wanted = "confluence" if confluence_page_id(url, settings) else "links"
+    for kind in (wanted, "links"):
+        for source in registry.sources:
+            if source.type == kind and source.enabled:
+                return source.name
+    return "curated-links"
+
+
+def save_curated_links(links: list[dict], settings: Settings | None = None, path: Path | None = None) -> None:
+    settings = settings or get_settings()
+    path = Path(path or settings.curated_links_file)
+    db = _links_db(settings)
+    if db is not None:
+        db.collection("arlo_categories").insert({"_key": LINKS_KEY, "kind": "curated_links", "links": links,
+                                                 "saved_at": now_iso()}, overwrite=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(links, indent=1), encoding="utf-8")
+    except OSError:
+        if db is None:
+            raise
 
 
 class ReviewError(ValueError):
@@ -144,17 +216,14 @@ def approve(key: str, approved_by: str = "admin", settings: Settings | None = No
     if not item or item["status"] != "pending":
         raise ReviewError("No pending item with that ID.")
     if item["kind"] == "url":
-        links_file = settings.curated_links_file
-        links = json.loads(links_file.read_text(encoding="utf-8")) if links_file.is_file() else []
-        links = [l for l in links if l.get("doc_id") != item["native_id"]]
+        source = target_source(item["url"], settings)
+        links = [l for l in curated_links(settings) if l.get("doc_id") != item["native_id"]]
         links.append({
             "url": item["url"], "doc_id": item["native_id"], "title": item["title"], "category": item["category"],
-            "version": item.get("version", ""), "added_at": now_iso(), "approved_by": approved_by,
-            "submitted_by": item.get("submitted_by", ""),
+            "version": item.get("version", ""), "source": source, "internal": True, "added_at": now_iso(),
+            "approved_by": approved_by, "submitted_by": item.get("submitted_by", ""),
         })
-        links_file.parent.mkdir(parents=True, exist_ok=True)
-        links_file.write_text(json.dumps(links, indent=1), encoding="utf-8")
-        source = "curated-links"
+        save_curated_links(links, settings)
         doc_id = item["native_id"]
     else:
         upload_id = item["replaces"].split(":", 1)[1] if item.get("replaces") else item["_key"]

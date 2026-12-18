@@ -108,6 +108,15 @@ class Corpus:
         """Store a document. Returns 'added', 'changed' or 'unchanged'."""
         meta = doc.metadata()
         old = self.documents.get(doc.doc_id)
+        if old and old.get("source") != doc.source:
+            # The document moved to another source (sources merged or renamed): move its file along,
+            # so it is compared as usual instead of looking new here and orphaned there.
+            moved = {**old, "source": doc.source}
+            src, dst = self.path_for(old), self.path_for(moved)
+            if src.is_file() and not dst.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                src.replace(dst)
+            old = self.documents[doc.doc_id] = moved
         path = self.path_for(meta)
         if old and old.get("hash") == meta["hash"] and path.is_file():
             # Keep the metadata fresh (e.g. a tag) without counting it as a change.

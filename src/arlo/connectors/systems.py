@@ -70,30 +70,67 @@ class JiraConnector(Connector):
 
 class ConfluenceConnector(Connector):
     """
-    Pages from Confluence spaces and/or specific pages (optionally with their children).
+    Confluence: whole spaces (optionally filtered) and picked pages (optionally with their children).
 
-    Options: spaces [KEY], pages [id], include_children (bool), category, product;
-    filters: title_match (a regular expression the title must match, case-insensitive),
+    Options:
+      spaces: [KEY | {key, title_match, modified_within_days, category, product, version, note}]
+      pages:  [id | {id, include_children, title_match, modified_within_days, category, product, version, note}]
+      title_match, modified_within_days, include_children, category, product: defaults for every entry
+    Filters: title_match (a regular expression the title must match, case-insensitive),
     modified_within_days (only pages edited in the last N days: the maintained ones).
+    Confluence pages approved on the admin page (review.links_for) are added as picked pages.
     """
 
     type_name = "confluence"
 
+    FIELDS = ("category", "product", "version", "lifecycle")
+
+    def entries(self) -> list[dict]:
+        """Every space and page entry, with the source's defaults filled in: {kind, key|id, ...}."""
+        from ..fetchers import confluence_page_id
+        from ..review import links_for
+
+        defaults = {k: self.opt(k) for k in ("title_match", "modified_within_days", "include_children") if self.opt(k)}
+        entries = []
+        for spec in self.opt("spaces") or []:
+            spec = {"key": spec} if isinstance(spec, str) else dict(spec)
+            entries.append({**defaults, **spec, "kind": "space", "key": str(spec["key"])})
+        for spec in self.opt("pages") or []:
+            spec = {"id": spec} if isinstance(spec, (str, int)) else dict(spec)
+            entries.append({**defaults, **spec, "kind": "page", "id": str(spec["id"])})
+        for link in links_for(self.source, self.settings):  # picked on purpose: no filters
+            page_id = confluence_page_id(link.get("url", ""), self.settings)
+            if page_id:
+                entries.append({"kind": "page", "id": page_id, "approved": True, "title": link.get("title", ""),
+                                "url": link.get("url", ""), "internal": link.get("internal", True),
+                                **{k: link[k] for k in self.FIELDS if link.get(k)}})
+        return entries
+
     def collect(self) -> CollectResult:
         client = AtlassianClient(self.settings)
-        listing: dict[str, dict] = {}
-        for space in self.opt("spaces") or []:
-            for page in client.confluence_space_pages(space):
-                listing[str(page["id"])] = page
-        for page_id in self.opt("pages") or []:
-            page = client.confluence_page(str(page_id))
-            listing[str(page["id"])] = page
-            if self.opt("include_children"):
-                for child in client.confluence_children(str(page_id)):
-                    listing[str(child["id"])] = child
-        listing = {k: p for k, p in listing.items() if self._wanted(p)}
+        listing: dict[str, tuple[dict, dict]] = {}  # page id -> (page, the entry that picked it): the first entry wins
         result = CollectResult(present_ids=set())
-        for page_id, page in listing.items():
+
+        def take(page: dict, entry: dict) -> None:
+            if str(page["id"]) not in listing and self._wanted(page, entry):
+                listing[str(page["id"])] = (page, entry)
+
+        for entry in self.entries():
+            try:
+                if entry["kind"] == "space":
+                    for page in client.confluence_space_pages(entry["key"]):
+                        take(page, entry)
+                    continue
+                take(client.confluence_page(entry["id"]), entry)
+                if entry.get("include_children"):
+                    for child in client.confluence_children(entry["id"]):
+                        take(child, entry)
+            except Exception as exc:
+                what = f"space {entry['key']}" if entry["kind"] == "space" else f"page {entry['id']}"
+                result.errors.append(f"{what}: {exc}")
+                # Keep what we had: a failed listing is not a deletion.
+                result.present_ids |= set(self.known) if entry["kind"] == "space" else {f"confluence:{entry['id']}"}
+        for page_id, (page, entry) in listing.items():
             doc_id = f"confluence:{page_id}"
             result.present_ids.add(doc_id)
             version = str((page.get("version") or {}).get("number", ""))
@@ -105,7 +142,13 @@ class ConfluenceConnector(Connector):
                 title, body = client.confluence_page_markdown(full_page)
             except Exception as exc:
                 result.errors.append(f"page {page_id}: {exc}")
+                if known:
+                    result.present_ids.add(doc_id)
                 continue
+            fields = self.base_fields()
+            if "internal" in entry:
+                fields["internal"] = bool(entry["internal"])
+            fields.update({k: str(entry[k]) for k in self.FIELDS if entry.get(k)})
             result.documents.append(
                 Document(
                     doc_id=doc_id,
@@ -114,16 +157,17 @@ class ConfluenceConnector(Connector):
                     url=client.confluence_url(full_page),
                     last_modified=(full_page.get("version") or {}).get("createdAt", ""),
                     extra={"Confluence version": version},
-                    **self.base_fields(),
+                    **fields,
                 )
             )
         return result
 
-    def _wanted(self, page: dict) -> bool:
-        pattern = self.opt("title_match")
+    def _wanted(self, page: dict, entry: dict | None = None) -> bool:
+        entry = entry if entry is not None else self.options
+        pattern = entry.get("title_match")
         if pattern and not re.search(pattern, page.get("title") or "", re.I):
             return False
-        days = self.opt("modified_within_days")
+        days = entry.get("modified_within_days")
         if days:
             edited = (page.get("version") or {}).get("createdAt", "")[:10]
             cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).date().isoformat()

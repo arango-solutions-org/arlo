@@ -153,15 +153,18 @@ Tools: `search_arango_docs(question, version?, mode?)`, `get_document(id)`, `fin
 
 **Understanding a question** (`understand.py`) comes before the search: its intent (changes, release info, roadmap, how-to, explanation), its product, and its **version scope**: exact, previous ("what does 3.12 have that no previous version had?"), since, future ("what's on the roadmap?"), current, or a range. The product's version catalog (`versions.py`) turns the scope into release lines; the scope picks the documentation searched and the feature-timeline facts given to the model (items new in a line are also checked against the earlier lines' documentation). By default this is OpenAI's [Decisions API](https://developers.openai.com/api/docs/guides/decisions) (`ARLO_UNDERSTANDING=decisions`, `ARLO_DECISION_MODEL=gpt-6-luna`: one call of choice questions, ~0.3 s, input tokens only, about $0.00003 a question), whose choices come from the configured products and their release lines; `ARLO_UNDERSTANDING=rules` uses text patterns only, which are also the fallback.
 
-Only sources in the registry are synced; each has an owner and a schedule. Types:
+Only sources in the registry are synced; each has an owner and a schedule. A source is one way of loading
+(one connector and its credentials), not one topic: all of Confluence is one source, its spaces and pages are
+entries in it, each with its own category and filters. A document that moves between sources keeps its file
+and is not reloaded. Types:
 
 | Type | What | Change detection |
 |---|---|---|
 | `git` | Markdown in a repository, split into **sections** (path → product, version, category). `flavor: hugo` cleans Hugo shortcodes and expands reference tables (startup options, metrics, error codes, optimizer rules). | commits since the last sync (`git diff`, including pages built from changed data files), then the change key |
 | `dropfolder` | PDFs, Word, Markdown, text, HTML in `data/dropbox/`; approved uploads land here | file size/time, then content hash |
-| `links` | URLs approved on the admin page (`data/curated_links.json`) | content hash |
+| `links` | single URLs, each fetched on its own: listed in `urls` (with their own category, product, `internal`) and approved on the admin page (kept in the database; Confluence pages go to the confluence source) | content hash |
 | `jira` | issues matching a JQL query, e.g. roadmap epics, with roadmap status and target release | `updated` |
-| `confluence` | spaces and/or picked pages (optionally their children); filters `title_match` (regex), `modified_within_days` | page version |
+| `confluence` | spaces and picked pages (optionally their children), each with its own filters (`title_match` regex, `modified_within_days`) and category; plus Confluence pages approved on the admin page | page version |
 | `gdrive` | picked Drive files and folders only, never the whole drive (service account) | `modifiedTime` |
 | `web` | listed URLs or a sitemap filtered by prefix, only for content not available from source | content hash |
 | `mcp` | **live**, not synced: asked at question time (see below) | – |
@@ -287,7 +290,7 @@ OAuth access; that comes with single sign-on.
 |---|---|
 | `data/corpus/` | one Markdown file per document + `manifest.json` (metadata, hash, change key, sync cursors) |
 | `data/cache/git/`, `data/cache/changelog/` | partial clones of the git sources; CHANGELOGs of ArangoDB release branches |
-| `data/dropbox/`, `data/uploads/`, `data/curated_links.json` | internal documents, pending uploads, approved links |
+| `data/dropbox/`, `data/uploads/`, `data/curated_links.json` | internal documents, pending uploads, a copy of the approved links (kept in the database, `arlo_categories/curated_links`) |
 | `data/sync_log.jsonl` | every sync, also when the platform is down |
 | database `arlo` | `arlokb_*`: AutoGraph's corpus and knowledge graph; `arlo_*`: loaded documents, categories, sync runs, changes, review queue, timeline, release history, capabilities; `arlo_corpus_files`: the corpus state (`arlo corpus-state`) |
 | `backups/` | `arlo backup` folders (git-ignored) |

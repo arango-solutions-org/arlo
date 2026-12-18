@@ -125,4 +125,5 @@ header.top { flex-wrap: wrap; }
 td code { word-break: break-word; }
 @media (max-width: 640px) { table { display: block; overflow-x: auto; } }
 .src-links ul { margin: 4px 0 0; padding-left: 18px; }
-.src-links li { word-break: break-all; }
+.src-links li { margin-bottom: 4px; }
+.src-links .url { word-break: break-all; }

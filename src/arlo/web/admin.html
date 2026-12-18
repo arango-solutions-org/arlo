@@ -119,15 +119,32 @@ async function loadSources() {
       l.tools.length ? ` · tools: ${l.tools.map(esc).join(", ")}` : " · tools: every read-only tool"}</div>${
       l.use_for ? `<div class="small muted">Answers: ${esc(l.use_for)}</div>` : ""}${
       l.ready ? "" : `<div class="small"><span class="chip bad">missing setting${l.missing.length > 1 ? "s" : ""}: ${l.missing.map(esc).join(", ")}</span></div>`}`;
-  // The pages a source points at (repo, web pages, Confluence spaces, curated links): one or two inline,
-  // a longer list (and curated links, which grow) in a section opened on demand.
+  // What a source points at (repo, Confluence spaces and pages, single links): one or two inline;
+  // Confluence and the links source, which grow, in a section opened on demand (closed by default).
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const linkItem = l => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`;
+  const linkInfo = l => {
+    const bits = [];
+    if (l.kind === "space") bits.push(l.scope === "all pages" ? `includes all ${plural(l.pages ?? 0, "page")}` : `${plural(l.pages ?? 0, "page")}, filtered`);
+    if (l.kind === "page") bits.push(l.children ? "page and its child pages" : "page");
+    if (l.approved) bits.push("approved on this page");
+    if (l.kind === "link") bits.push(l.internal ? "internal" : "public");
+    return `${bits.length ? ` <span class="muted">(${bits.map(esc).join(", ")})</span>` : ""}${
+      l.note ? `<div class="muted">${esc(l.note)}</div>` : ""}${
+      l.label !== l.url ? `<div class="muted url">${esc(l.url)}</div>` : ""}`;
+  };
+  const summary = ls => {
+    const n = {};
+    for (const l of ls) n[l.kind] = (n[l.kind] || 0) + 1;
+    return Object.entries(n).map(([k, c]) => plural(c, k)).join(" · ");
+  };
+  const grows = s => s.type === "links" || s.type === "confluence";
   const links = s => {
     const ls = s.links || [];
-    if (!ls.length) return s.type === "links" ? `<div class="small muted">No approved links yet.</div>` : "";
-    if (ls.length <= 2 && s.type !== "links") return `<div class="small">${ls.map(linkItem).join(" · ")}</div>`;
-    return `<details class="small src-links"><summary>${ls.length} link${ls.length > 1 ? "s" : ""}</summary><ul>${
-      ls.map(l => `<li>${linkItem(l)}${l.label !== l.url ? ` <span class="muted">${esc(l.url)}</span>` : ""}</li>`).join("")}</ul></details>`;
+    if (!ls.length) return grows(s) ? `<div class="small muted">Nothing listed yet.</div>` : "";
+    if (ls.length <= 2 && !grows(s)) return `<div class="small">${ls.map(linkItem).join(" · ")}</div>`;
+    return `<details class="small src-links"><summary>${esc(summary(ls))}</summary><ul>${
+      ls.map(l => `<li>${linkItem(l)}${linkInfo(l)}</li>`).join("")}</ul></details>`;
   };
   $("sources").innerHTML = sources.map(s => `<tr>
     <td><input type="checkbox" data-src="${esc(s.name)}" ${s.enabled ? "checked" : ""}></td>

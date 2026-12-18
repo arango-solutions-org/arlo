@@ -68,27 +68,48 @@ class DropFolderConnector(Connector):
 
 
 class LinksConnector(Connector):
-    """URLs approved on the admin page (data/curated_links.json), re-fetched on every sync."""
+    """
+    Single URLs, each fetched on its own (fetchers.fetch_url) and re-fetched on every sync:
+    those listed in the registry (`urls`) and those approved on the admin page (kept in the
+    database, review.links_for). Confluence pages approved on the admin page go to the
+    confluence source instead.
+
+    `urls` entries: a URL, or {url, category, product, version, lifecycle, internal, title}.
+    Unset values come from the source; approved links are internal unless they say otherwise.
+    """
 
     type_name = "links"
 
+    def entries(self) -> list[dict]:
+        from ..review import links_for
+
+        listed = [{"url": e} if isinstance(e, str) else dict(e) for e in self.opt("urls") or []]
+        approved = [{"internal": True, **link} for link in links_for(self.source, self.settings)]
+        seen, entries = set(), []
+        for entry in listed + approved:
+            if entry.get("url") and entry["url"] not in seen:
+                seen.add(entry["url"])
+                entries.append(entry)
+        return entries
+
     def collect(self) -> CollectResult:
-        links_file = Path(self.opt("file") or self.settings.curated_links_file)
-        links = json.loads(links_file.read_text(encoding="utf-8")) if links_file.is_file() else []
         result = CollectResult(present_ids=set())
-        for link in links:
+        for link in self.entries():
             try:
                 fetched = fetch_url(link["url"], self.settings)
             except Exception as exc:
                 result.errors.append(f"{link['url']}: {exc}")
                 # Keep what we had: a fetch failure is not a deletion.
-                if link.get("doc_id"):
-                    result.present_ids.add(link["doc_id"])
+                kept = link.get("doc_id") or (f"url:{link['url'].strip()}" if f"url:{link['url'].strip()}" in self.known else "")
+                if kept:
+                    result.present_ids.add(kept)
                 continue
             doc_id = link.get("doc_id") or fetched.native_id
             result.present_ids.add(doc_id)
             fields = self.base_fields()
-            fields.update({k: link[k] for k in ("version", "product", "category", "lifecycle") if link.get(k)})
+            fields["internal"] = bool(link.get("internal", self.source.internal))
+            fields["product"] = self.opt("product") or ("internal" if fields["internal"] else "")
+            fields.update({k: str(link[k]) for k in ("version", "product", "category", "lifecycle") if link.get(k)})
             result.documents.append(
                 Document(
                     doc_id=doc_id,

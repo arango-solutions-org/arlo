@@ -908,21 +908,77 @@ def test_orchestrate_files_skips_unclustered_documents():
     assert p.orchestrate_files(["f1"]) == {"status": "nothing to orchestrate", "unmatched_file_ids": ["f1"]}
 
 
-# ---------------------------------------------------------------------------- admin: source links
-def test_admin_source_links(tmp_path: Path):
+# ---------------------------------------------------------------------------- sources by kind of load
+def _link_settings(tmp_path: Path, links: list[dict]):
     from types import SimpleNamespace
 
+    links_file = tmp_path / "curated_links.json"
+    links_file.write_text(json.dumps(links))
+    # No database here (no require_platform): the approved links come from the file.
+    return SimpleNamespace(atlassian_base_url="https://x.atlassian.net", curated_links_file=links_file)
+
+
+FAQ = {"url": "https://x.atlassian.net/wiki/spaces/TS/pages/1858961409/FAQ", "doc_id": "confluence:1858961409",
+       "title": "FAQ", "category": "internal", "source": "confluence"}
+
+
+def test_confluence_page_id():
+    from arlo.fetchers import confluence_page_id
+
+    assert confluence_page_id(FAQ["url"]) == "1858961409"
+    assert confluence_page_id("https://x.atlassian.net/wiki/pages/viewpage.action?pageId=42") == "42"
+    assert confluence_page_id("https://x.atlassian.net/browse/BTS-1") == ""
+    assert confluence_page_id("https://example.com/pages/12") == ""
+
+
+def test_approved_links_go_to_the_source_of_their_kind(tmp_path: Path):
+    from arlo.connectors.simple import LinksConnector
+    from arlo.connectors.systems import ConfluenceConnector
+    from arlo.registry import Source
+
+    settings = _link_settings(tmp_path, [FAQ, {"url": "https://example.com/a", "title": "A"}])  # A: from before "source"
+    links = LinksConnector(Source(name="curated-links", type="links", options={
+        "urls": [{"url": "https://arango.ai/legal/x/", "category": "trust", "internal": False}]}), settings, {}, {})
+    assert [(e["url"], e.get("internal")) for e in links.entries()] == [
+        ("https://arango.ai/legal/x/", False), ("https://example.com/a", True)]  # approved links are internal
+
+    conf = ConfluenceConnector(Source(name="confluence", type="confluence", internal=True, options={
+        "title_match": "^Release", "spaces": ["TUP", {"key": "AQA", "modified_within_days": 365}],
+        "pages": [{"id": 7, "include_children": True, "category": "internal"}]}), settings, {}, {})
+    entries = conf.entries()
+    assert [(e["kind"], e.get("key") or e.get("id")) for e in entries] == [
+        ("space", "TUP"), ("space", "AQA"), ("page", "7"), ("page", "1858961409")]
+    assert entries[1]["title_match"] == "^Release" and entries[1]["modified_within_days"] == 365  # defaults + own
+    assert "title_match" not in entries[3] and entries[3]["category"] == "internal"  # approved: picked, unfiltered
+    assert conf._wanted({"title": "Notes", "version": {}}, entries[3])
+    assert not conf._wanted({"title": "Notes", "version": {}}, entries[0])
+
+
+def test_admin_source_links(tmp_path: Path):
     from arlo.api import _source_links
     from arlo.registry import Source
 
-    links_file = tmp_path / "curated_links.json"
-    links_file.write_text(json.dumps([{"url": "https://example.com/a", "title": "A"}, {"url": "not a url"}]))
-    settings = SimpleNamespace(atlassian_base_url="https://x.atlassian.net", curated_links_file=links_file)
-    get = lambda type_, **opt: _source_links(Source(name="s", type=type_, options=opt), settings)
+    settings = _link_settings(tmp_path, [FAQ, {"url": "https://example.com/a", "title": "A"}, {"url": "not a url"}])
+    get = lambda type_, docs=None, **opt: _source_links(Source(name="confluence" if type_ == "confluence" else "s",
+                                                               type=type_, internal=True, options=opt), settings, docs)
 
-    assert get("git", repo="https://github.com/o/r.git") == [{"url": "https://github.com/o/r", "label": "Repository"}]
+    assert get("git", repo="https://github.com/o/r.git") == [{"kind": "repo", "url": "https://github.com/o/r", "label": "Repository"}]
     assert get("web", urls=["https://a.test/"])[0]["url"] == "https://a.test/"
-    assert get("links") == [{"url": "https://example.com/a", "label": "A"}]  # unsafe or bad URLs left out
-    assert [l["url"] for l in get("confluence", spaces=["TUP"], pages=["123"])] == [
-        "https://x.atlassian.net/wiki/spaces/TUP", "https://x.atlassian.net/wiki/pages/viewpage.action?pageId=123"]
+    assert [(l["label"], l["internal"]) for l in get("links")] == [("A", True)]  # bad URLs left out, FAQ is confluence's
+    docs = {f"confluence:{i}": {"url": f"https://x.atlassian.net/wiki/spaces/TUP/pages/{i}/p", "title": "p"} for i in (1, 2)}
+    docs["confluence:1858961409"] = {"url": FAQ["url"], "title": "Frequently Asked"}
+    got = get("confluence", docs, spaces=["TUP", {"key": "AQA", "title_match": "x"}])
+    assert [(l["kind"], l["label"], l.get("pages"), l.get("scope")) for l in got] == [
+        ("space", "Space TUP", 2, "all pages"), ("space", "Space AQA", 0, "filtered pages"), ("page", "FAQ", None, None)]
+    assert got[2]["approved"] and got[2]["url"] == FAQ["url"]
     assert get("dropfolder") == [] and get("mcp", url="https://mcp.test/") == []
+
+
+def test_document_moved_to_another_source_keeps_its_file_and_is_unchanged(tmp_path: Path):
+    corpus = Corpus(tmp_path)
+    assert corpus.upsert(doc(doc_id="confluence:1", source="confluence-product-plans")) == "added"
+    assert corpus.upsert(doc(doc_id="confluence:1", source="confluence")) == "unchanged"
+    meta = corpus.documents["confluence:1"]
+    assert meta["source"] == "confluence" and corpus.path_for(meta).is_file()
+    assert not (tmp_path / "confluence-product-plans" / meta["file_name"]).exists()
+    assert corpus.documents_of("confluence-product-plans") == {}

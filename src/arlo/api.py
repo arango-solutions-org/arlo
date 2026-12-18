@@ -371,42 +371,60 @@ def admin_status():
     }
 
 
-def _source_links(source, settings) -> list[dict]:
-    """The pages a source points at, for the admin page: [{label, url}] (repos, web pages, Confluence, curated links)."""
-    opt, links = source.options, []
+def _source_links(source, settings, docs: dict | None = None) -> list[dict]:
+    """
+    What a source points at, for the admin page: [{kind, label, url, note?, pages?, internal?}].
+    kind: repo | site | page | space | link | search | file | folder. docs: this source's documents
+    in the corpus ({doc_id: metadata}), for page counts and titles.
+    """
+    from .connectors import CONNECTORS
 
-    def add(url, label=""):
+    opt, links, docs = source.options, [], docs or {}
+
+    def add(kind, url, label="", **more):
         if url and str(url).startswith(("http://", "https://")):
-            links.append({"url": str(url), "label": str(label or url)})
+            links.append({"kind": kind, "url": str(url), "label": str(label or url),
+                          **{k: v for k, v in more.items() if v not in (None, "")}})
 
-    wiki = f"{settings.atlassian_base_url}/wiki" if settings.atlassian_base_url else ""
+    base = settings.atlassian_base_url
+    wiki = f"{base}/wiki" if base else ""
     if source.type == "git":
-        add(str(opt.get("repo", "")).removesuffix(".git"), "Repository")
-        add(opt.get("base_url"), "Published at")
+        add("repo", str(opt.get("repo", "")).removesuffix(".git"), "Repository")
+        add("site", opt.get("base_url"), "Published at")
     elif source.type == "web":
         for url in opt.get("urls") or []:
-            add(url)
-        add(opt.get("sitemap"), "Sitemap")
+            add("page", url)
+        add("site", opt.get("sitemap"), "Sitemap")
     elif source.type == "links":
-        links_file = Path(opt.get("file") or settings.curated_links_file)
-        try:
-            entries = json.loads(links_file.read_text(encoding="utf-8")) if links_file.is_file() else []
-        except (OSError, ValueError):
-            entries = []
+        titles = {m.get("url"): m.get("title") for m in docs.values()}
+        for entry in CONNECTORS["links"](source, settings, {}, docs).entries():
+            add("link", entry["url"], entry.get("title") or titles.get(entry["url"]), note=entry.get("note"),
+                internal=bool(entry.get("internal", source.internal)))
+    elif source.type == "confluence":
+        titles = {d.split(":", 1)[1]: m.get("title") for d, m in docs.items()}
+        entries = CONNECTORS["confluence"](source, settings, {}, docs).entries()
+        picked = {e["id"] for e in entries if e["kind"] == "page"}
         for entry in entries:
-            add(entry.get("url"), entry.get("title"))
-    elif source.type == "confluence" and wiki:
-        for key in opt.get("spaces") or []:
-            add(f"{wiki}/spaces/{quote(str(key))}", f"Space {key}")
-        for page in opt.get("pages") or []:
-            add(f"{wiki}/pages/viewpage.action?pageId={quote(str(page))}", f"Page {page}")
-    elif source.type == "jira" and settings.atlassian_base_url and opt.get("jql"):
-        add(f"{settings.atlassian_base_url}/issues/?jql={quote(str(opt['jql']))}", "Issues (JQL)")
+            if entry["kind"] == "space":
+                key = entry["key"]
+                # Pages of the space that came through it (not the ones picked on their own).
+                pages = sum(1 for d, m in docs.items() if f"/spaces/{key}/" in str(m.get("url", ""))
+                            and d.split(":", 1)[1] not in picked)
+                filtered = bool(entry.get("title_match") or entry.get("modified_within_days"))
+                add("space", f"{wiki}/spaces/{quote(key)}" if wiki else "", f"Space {key}", note=entry.get("note"),
+                    pages=pages, scope="filtered pages" if filtered else "all pages")
+            else:
+                url = entry.get("url") or (f"{wiki}/pages/viewpage.action?pageId={quote(entry['id'])}" if wiki else "")
+                add("page", url, entry.get("title") or titles.get(entry["id"]) or f"Page {entry['id']}",
+                    note=entry.get("note"), children=bool(entry.get("include_children")),
+                    approved=bool(entry.get("approved")))
+    elif source.type == "jira" and base and opt.get("jql"):
+        add("search", f"{base}/issues/?jql={quote(str(opt['jql']))}", "Issues (JQL)")
     elif source.type == "gdrive":
         for fid in opt.get("files") or []:
-            add(f"https://drive.google.com/file/d/{quote(str(fid))}/view", f"File {fid}")
+            add("file", f"https://drive.google.com/file/d/{quote(str(fid))}/view", f"File {fid}")
         for fid in opt.get("folders") or []:
-            add(f"https://drive.google.com/drive/folders/{quote(str(fid))}", f"Folder {fid}")
+            add("folder", f"https://drive.google.com/drive/folders/{quote(str(fid))}", f"Folder {fid}")
     return links
 
 
@@ -420,7 +438,8 @@ def admin_sources():
     stats = corpus.stats()["by_source"]
     return [
         {**s.as_dict(), "documents": stats.get(s.name, 0), "last_sync": corpus.cursor(s.name).get("last_sync"),
-         "links": _source_links(s, settings), **({"live": describe(s)} if s.type == "mcp" else {})}
+         "links": _source_links(s, settings, corpus.documents_of(s.name)),
+         **({"live": describe(s)} if s.type == "mcp" else {})}
         for s in registry.sources
     ]
 

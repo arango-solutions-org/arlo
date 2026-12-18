@@ -1,7 +1,7 @@
 """
 Fetch one URL as a document, using the configured credentials for its system.
 
-Used by "Add document" on the admin page and by the curated-links source.
+Used by "Add document" on the admin page and by the links source (curated-links).
 GitHub, Jira, Confluence and Google Drive URLs go through their APIs (so
 private content works and the identity is the system's own ID); anything else
 is fetched as a web page, PDF or text file.
@@ -33,6 +33,18 @@ class Fetched:
     url: str
     last_modified: str = ""
     extra: dict = field(default_factory=dict)
+
+
+def confluence_page_id(url: str, settings: Settings | None = None) -> str:
+    """The page ID of a Confluence page URL, or "" for any other URL."""
+    parsed = urlparse(str(url).strip())
+    base = getattr(settings, "atlassian_base_url", "") if settings else ""
+    if not (parsed.netloc.lower().endswith(".atlassian.net") or (base and str(url).startswith(base))):
+        return ""
+    if "/wiki" not in parsed.path:
+        return ""
+    match = re.search(r"/pages/(\d+)", parsed.path) or re.search(r"pageId=(\d+)", parsed.query)
+    return match.group(1) if match else ""
 
 
 def fetch_url(url: str, settings: Settings) -> Fetched:

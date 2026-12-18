@@ -132,18 +132,6 @@ sources:
       - {path: site/content/ecosystem, product: ecosystem, category: ecosystem}
       - {path: site/content/amp, product: amp, category: amp}
 
-  # Public pages on arango.ai that have no source in Git (the site is WordPress).
-  - name: arango-security-compliance
-    type: web
-    enabled: true
-    owner: Stephen
-    schedule: weekly
-    description: Security & Compliance page on arango.ai (SOC 2 Type 2, HIPAA, NIST 800-218, penetration testing)
-    urls:
-      - https://arango.ai/legal/security-compliance/
-    category: trust
-    product: arangodb
-
   # Internal documents: drop PDFs, Word files, Markdown or text into data/dropbox/.
   # Uploads approved on the admin page land there too.
   - name: dropbox
@@ -156,17 +144,48 @@ sources:
     category: internal
     product: internal
 
-  # URLs added with "Add document" on the admin page, once approved.
-  # Fetched with the configured credentials for GitHub, Jira, Confluence or Google Drive.
+  # Single URLs, each fetched on its own and re-fetched on every sync (content hash): pages
+  # with no source in Git (arango.ai is WordPress), and links approved from "Add document" on the
+  # admin page (kept in the database; Confluence pages go to the confluence source instead).
+  # GitHub, Jira and Drive URLs are fetched through their APIs with the configured credentials.
+  # urls entries: a URL, or {url, category, product, version, internal, title}.
   - name: curated-links
     type: links
+    enabled: true
+    owner: Stephen
+    schedule: weekly
+    description: Single web pages, and links approved on the admin page (those are internal)
+    category: internal
+    urls:
+      - url: https://arango.ai/legal/security-compliance/
+        category: trust
+        product: arangodb
+        internal: false
+        note: Security & Compliance (SOC 2 Type 2, HIPAA, NIST 800-218, penetration testing)
+
+  # Confluence (needs ATLASSIAN_* settings): whole spaces, optionally filtered, and picked pages;
+  # Confluence pages approved on the admin page are added here. Change detection: page version.
+  #   spaces: [KEY | {key, title_match, modified_within_days, category, product, note}]
+  #   pages:  [id | {id, include_children, category, product, note}]
+  #   title_match: a regular expression the title must match; modified_within_days: edited recently
+  - name: confluence
+    type: confluence
     enabled: true
     internal: true
     owner: Stephen
     schedule: weekly
-    description: Approved links added from the admin page
-    category: internal
+    description: Confluence spaces and pages, with Confluence pages approved on the admin page
+    category: productplans
     product: internal
+    spaces:
+      - key: TUP
+        note: Product vision, priorities, feature requests and releases
+      - key: AQA
+        note: Release sign-offs, the releases overview and release flows, edited in the last year
+        title_match: "^(Release Sign-Off|Releases? (Overview|Categories|Tracker)|.*release flow)"  # not the Release Tests logs
+        modified_within_days: 365
+      # - {key: ENG, category: internal, note: Internal design pages}
+    pages: []
 
   # --- Examples, disabled until credentials and scope are agreed --------------
 
@@ -195,42 +214,6 @@ sources:
     lifecycle: planned
     # Jira status -> roadmap status shown in answers
     status_map: {"Idea": idea, "Backlog": idea, "Design": design, "In Progress": in development, "Done": released}
-
-  - name: design-confluence
-    type: confluence
-    enabled: false
-    internal: true
-    owner: Stephen
-    schedule: weekly
-    description: Internal design pages from Confluence (needs ATLASSIAN_* settings)
-    spaces: [ENG]
-    pages: []          # page IDs; add include_children: true to take their child pages too
-    category: internal
-    product: internal
-
-  - name: confluence-product-plans
-    type: confluence
-    enabled: true
-    internal: true
-    owner: Stephen
-    schedule: weekly
-    description: Product vision, priorities, feature requests and releases (needs ATLASSIAN_* settings)
-    spaces: [TUP]
-    category: productplans
-    product: internal
-
-  - name: confluence-release-pages
-    type: confluence
-    enabled: true
-    internal: true
-    owner: Stephen
-    schedule: weekly
-    description: Release sign-offs, the releases overview and release flows, edited in the last year
-    spaces: [AQA]
-    title_match: "^(Release Sign-Off|Releases? (Overview|Categories|Tracker)|.*release flow)"  # not the Release Tests logs
-    modified_within_days: 365
-    category: productplans
-    product: internal
 
   # --- Live sources (type mcp): asked at question time, never loaded -------------
   # Arlo routes a question to one when the understanding step (understand.py) judges that
@@ -283,14 +266,5 @@ sources:
     category: internal
     product: internal
 
-  - name: arango-blog
-    type: web
-    enabled: false
-    owner: Stephen
-    schedule: weekly
-    description: Selected web pages, only for content not available from source
-    urls: []
-    sitemap: ""
-    include_prefixes: []
-    category: cdp
-    product: cdp
+  # Many web pages from a sitemap: type web (sitemap, include_prefixes, urls, max_pages), only for
+  # content not available from source.
