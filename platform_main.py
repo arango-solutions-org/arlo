@@ -15,6 +15,10 @@ SRC = HERE / "src"
 # put it on the path for this process and for the sync subprocesses it starts.
 sys.path.insert(0, str(SRC))
 os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (str(SRC), os.environ.get("PYTHONPATH", "")) if p)
+# git, bundled by deploy/byoc/prepare.sh (the runtime has none): for the git sources and release dates.
+GITBIN = HERE.parent / "gitbin"
+if (GITBIN / "git").is_file():
+    os.environ["PATH"] = os.pathsep.join((str(GITBIN), os.environ.get("PATH", "")))  # gitbin/git sets up the rest
 os.environ.setdefault("ARLO_DATA_DIR", "/tmp/arlo-data")  # scratch only: the corpus state lives in the database
 os.environ.setdefault("ARLO_SOURCES_FILE", str(HERE / "config" / "sources.yaml"))
 

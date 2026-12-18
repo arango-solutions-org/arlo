@@ -14,6 +14,15 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
+# A document kept in the corpus but not loaded into AutoGraph: its text is given to the model as facts
+# (Document.extra key; "_" keys are bookkeeping: not rendered, so not part of the content hash).
+FACTS_ONLY = "_facts_only"
+
+
+def facts_only(meta: dict) -> bool:
+    return bool((meta.get("extra") or {}).get(FACTS_ONLY))
+
+
 # Lifecycle states of the content (Part 1.2 of the plan).
 LIFECYCLES = ("released", "deprecated", "removed", "planned")
 

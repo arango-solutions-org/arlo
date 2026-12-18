@@ -29,7 +29,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from ..documents import Document, first_heading, split_front_matter, tidy_markdown, version_key
+from ..documents import FACTS_ONLY, Document, first_heading, split_front_matter, tidy_markdown, version_key
 from . import hugo
 from .base import CollectResult, Connector
 
@@ -316,6 +316,10 @@ class GitConnector(Connector):
             category=options.get("category", "cdp"),
             url=self.opt("base_url", ""),
             internal=self.source.internal,
+            # Not loaded into AutoGraph: a generated table is like no other page, so it lands in no
+            # cluster of its category and could only be placed by rebuilding the whole category.
+            # Questions about versions get its text as facts instead (facts.versions_page_facts).
+            extra={FACTS_ONLY: "1"},
         )
 
     def _wanted(self, rel: str, sections: list[dict]) -> bool:

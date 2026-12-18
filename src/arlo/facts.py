@@ -353,3 +353,40 @@ def scope_facts(db, question: str, u, product_name: str, limit: int = 60, seen_b
              + f" ({len(rows)} recorded changes)."]
     facts += notable[:limit]
     return facts
+
+
+# ---------------------------------------------------------------------------- facts-only pages
+VERSION_TOPIC_RE = re.compile(
+    r"\b(versions?|releases?|released|current|latest|newest|stable|deprecated|supported|support|lts|end[- ]of[- ]life|"
+    r"eol|upgrade|roadmap|in development|\d+\.\d+)\b", re.I)
+
+
+def facts_only_pages(corpus_dir) -> list[tuple[dict, str]]:
+    """The corpus pages kept out of AutoGraph to be given as facts: [(metadata, text)]."""
+    import json
+    from pathlib import Path
+
+    from .documents import facts_only
+
+    root = Path(corpus_dir)
+    try:
+        documents = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["documents"]
+    except (OSError, ValueError, KeyError):
+        return []
+    pages = []
+    for meta in documents.values():
+        path = root / meta.get("source", "") / meta.get("file_name", "")
+        if facts_only(meta) and path.is_file():
+            pages.append((meta, path.read_text(encoding="utf-8")))
+    return pages
+
+
+def versions_page_facts(corpus_dir, question: str) -> list[str]:
+    """For a question about versions or releases: the generated versions page (each product's versions, status, current release)."""
+    if not VERSION_TOPIC_RE.search(question):
+        return []
+    facts = []
+    for meta, text in facts_only_pages(corpus_dir):
+        body = re.sub(r"^# .*\n+", "", text).strip()
+        facts.append(f"{meta.get('title', 'Page')} (from {meta.get('url') or 'the docs'}):\n{body}")
+    return facts

@@ -27,7 +27,7 @@ from .cdp import Platform
 from .documents import version_key
 from .settings import Settings, get_settings
 from .store import get_db, key_for
-from .facts import capability_facts, marker_facts, range_facts, release_facts, scope_facts
+from .facts import capability_facts, marker_facts, range_facts, release_facts, scope_facts, versions_page_facts
 from .timeline import timeline_facts
 
 # ArangoDB versions: 2.x, 3.x, 4.x (so "GPT-5.4" or "1.5 GB" are not taken for versions).
@@ -436,6 +436,10 @@ class QueryService:
                 pass
         try:
             facts += marker_facts(self.settings.corpus_dir, question)
+        except Exception:
+            pass
+        try:
+            facts += versions_page_facts(self.settings.corpus_dir, question)
         except Exception:
             pass
         route = self.route(question, choice, mode)

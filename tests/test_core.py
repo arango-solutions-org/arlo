@@ -1010,3 +1010,82 @@ def test_sync_moves_a_document_between_sources_without_removing_it(tmp_path: Pat
     registry.sources[1].options["docs"] = []  # now really gone
     a, b = sync.collect(None, registry, corpus, log=lambda _m: None)
     assert b.removed == ["x:1"] and "x:1" not in corpus.documents
+
+
+# ---------------------------------------------------------------------------- facts-only pages
+def test_facts_only_page_is_not_loaded_and_answers_version_questions(tmp_path: Path):
+    from arlo.documents import FACTS_ONLY
+    from arlo.facts import versions_page_facts
+
+    corpus = Corpus(tmp_path)
+    page = doc("git:o/r:#versions", body="| 3.12 | 3.12.14 | current stable release |\n" * 3, title="Versions",
+               url="https://docs.example/", extra={FACTS_ONLY: "1"})
+    plain = doc("git:o/r:plain.md")
+    assert page.content_hash == doc("git:o/r:#versions", body=page.body, title="Versions", url=page.url).content_hash
+    corpus.upsert(page)
+    corpus.upsert(plain)
+    corpus.save()
+
+    # Never loaded; one that was inserted earlier (and never placed in a cluster) is removed.
+    inserted = {"doc_id": page.doc_id, "category": "cdp", "status": "inserted", "hash": "h", "_key": "k"}
+    p = plan_load(corpus, {page.doc_id: inserted}, built={"cdp"}, categories=None, max_new=None)["cdp"]
+    assert p.add == [plain.doc_id] and [r["doc_id"] for r in p.remove] == [page.doc_id]
+    p = plan_load(corpus, {}, built={"cdp"}, categories=["cdp"], max_new=None)["cdp"]
+    assert p.add == [plain.doc_id] and p.remove == []
+
+    facts = versions_page_facts(tmp_path, "Which ArangoDB versions are deprecated?")
+    assert len(facts) == 1 and facts[0].startswith("Versions (from https://docs.example/):") and "3.12.14" in facts[0]
+    assert versions_page_facts(tmp_path, "How do I create a graph?") == []
+
+
+def test_thin_partition_fallback_is_a_note_not_an_error():
+    from arlo import loader
+
+    class Db:
+        def __init__(self):
+            self.docs = {}
+
+        def collection(self, name):
+            db = self
+
+            class C:
+                def get(self, key):
+                    return db.docs.get(key)
+
+                def insert(self, d, overwrite_mode=None):
+                    db.docs.setdefault(d["_key"], {}).update(d)
+
+                def update(self, d):
+                    db.docs.setdefault(d["_key"], {}).update(d)
+            return C()
+
+    class P:
+        calls = 0
+
+        def imported_file_ids(self, db, ids):
+            return set(ids) if self.calls >= 2 else set()
+
+        def apply_strategy(self, *a, **k):
+            pass
+
+        def orchestrate_files(self, ids):
+            self.calls += 1
+            return {}
+
+        def strategy_failures(self, status):
+            return [] if self.calls >= 2 else [{"partition": "p_0_a", "strategy": "FullGraphRAG",
+                                                "error": "Insufficient data quality: No relationships were extracted"}]
+
+    from arlo.registry import Category, Registry
+
+    registry = Registry(path=Path("x"), sources=[], categories={"cdp": Category("cdp")}, entity_presets={}, raw={})
+    lines = []
+    original = loader._file_id
+    loader._file_id = lambda db, d: "f-" + d
+    try:
+        loaded, todo = loader.import_documents(P(), Db(), registry, "cdp", ["d1"], lines.append)
+    finally:
+        loader._file_id = original
+    assert loaded == ["d1"] and todo == []
+    assert not any(l.lstrip().startswith("!") for l in lines), lines
+    assert any("too thin" in l for l in lines)

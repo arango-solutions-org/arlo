@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 
 from .cdp import Platform, PlatformError, get_field
 from .corpus import Corpus
-from .documents import now_iso
+from .documents import facts_only, now_iso
 from .registry import Registry, load_registry
 from .settings import Settings, get_settings
 from .store import get_db, key_for, log_change
@@ -65,7 +65,8 @@ def plan_load(corpus: Corpus, loaded: dict[str, dict], built: set[str], categori
             plans[category] = CategoryPlan(category=category, built=category in built)
         return plans[category]
 
-    desired = {d: m for d, m in corpus.documents.items() if not categories or m["category"] in categories}
+    desired = {d: m for d, m in corpus.documents.items()
+               if (not categories or m["category"] in categories) and not facts_only(m)}
     for doc_id, meta in sorted(desired.items()):
         record = loaded.get(doc_id)
         p = plan(meta["category"])
@@ -85,7 +86,7 @@ def plan_load(corpus: Corpus, loaded: dict[str, dict], built: set[str], categori
         # else: loaded and unchanged, nothing to do
 
     for doc_id, record in loaded.items():
-        if doc_id not in corpus.documents and (not categories or record["category"] in categories):
+        if doc_id not in desired and (not categories or record["category"] in categories):
             plan(record["category"]).remove.append(record)
 
     if max_new is not None:
@@ -400,12 +401,15 @@ def import_documents(
         imported = platform.imported_file_ids(db, [files[d] for d in todo])
         todo = [d for d in todo if files[d] not in imported]
         failures = platform.strategy_failures(status)
-        for f in failures:
-            log(f"   ! partition {f['partition']} ({f['strategy']}) failed: {f['error'][:300]}")
         thin = [
             f for f in failures
             if f["strategy"] == "FullGraphRAG" and any(k in f["error"].lower() for k in THIN_PARTITION_ERRORS)
         ]
+        for f in failures:
+            if f in thin and attempt == 1 and todo:
+                log(f"   . partition {f['partition']} is too thin for a knowledge graph (no relationships found)")
+            else:
+                log(f"   ! partition {f['partition']} ({f['strategy']}) failed: {f['error'][:300]}")
         if not todo or not thin or attempt == 2:
             break
         overrides = partition_overrides(db, category)
