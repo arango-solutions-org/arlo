@@ -982,3 +982,31 @@ def test_document_moved_to_another_source_keeps_its_file_and_is_unchanged(tmp_pa
     assert meta["source"] == "confluence" and corpus.path_for(meta).is_file()
     assert not (tmp_path / "confluence-product-plans" / meta["file_name"]).exists()
     assert corpus.documents_of("confluence-product-plans") == {}
+
+
+def test_sync_moves_a_document_between_sources_without_removing_it(tmp_path: Path, monkeypatch):
+    from arlo import sync
+    from arlo.connectors import CollectResult, Connector
+    from arlo.registry import Category, Registry, Source
+
+    class Fake(Connector):
+        type_name = "fake"
+
+        def collect(self):
+            mine = [doc(doc_id=d, source=self.source.name, category="cdp") for d in self.opt("docs")]
+            return CollectResult(documents=mine, present_ids={d.doc_id for d in mine})
+
+    monkeypatch.setitem(sync.CONNECTORS, "fake", Fake)
+    corpus = Corpus(tmp_path)
+    corpus.upsert(doc(doc_id="x:1", source="a", category="cdp"))
+    corpus.upsert(doc(doc_id="x:2", source="a", category="cdp"))
+    registry = Registry(path=tmp_path / "s.yaml", categories={"cdp": Category("cdp")}, entity_presets={}, raw={},
+                        sources=[Source("a", "fake", options={"docs": ["x:2"]}),  # x:1 left a ...
+                                 Source("b", "fake", options={"docs": ["x:1"]})])  # ... for b, which runs later
+    a, b = sync.collect(None, registry, corpus, log=lambda _m: None)
+    assert a.removed == [] and b.added == [] and b.unchanged == 1
+    assert corpus.documents["x:1"]["source"] == "b"
+
+    registry.sources[1].options["docs"] = []  # now really gone
+    a, b = sync.collect(None, registry, corpus, log=lambda _m: None)
+    assert b.removed == ["x:1"] and "x:1" not in corpus.documents

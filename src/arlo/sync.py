@@ -72,6 +72,7 @@ def collect(
         if disabled:
             log(f"! skipping disabled source(s): {', '.join(disabled)}")
 
+    pending_removals: list[tuple[ChangeSet, str, str]] = []
     for source in sources:
         changes = ChangeSet(source=source.name)
         connector_cls = CONNECTORS.get(source.type)
@@ -105,9 +106,8 @@ def collect(
         removed = set(result.removed_ids)
         if result.present_ids is not None:
             removed |= set(known) - result.present_ids
-        for doc_id in sorted(removed):
-            if doc_id in known and corpus.remove(doc_id):
-                changes.removed.append(doc_id)
+        # Removed once every source has run: a document another source takes in this run moved, it is not gone.
+        pending_removals.extend((changes, source.name, doc_id) for doc_id in sorted(removed) if doc_id in known)
 
         changes.errors.extend(result.errors)
         changes.note = result.note
@@ -117,6 +117,14 @@ def collect(
         for error in changes.errors[:10]:
             log(f"   ! {error}")
         results.append(changes)
+
+    if pending_removals:
+        for changes, source_name, doc_id in pending_removals:
+            meta = corpus.documents.get(doc_id)
+            if meta and meta.get("source") == source_name and corpus.remove(doc_id):
+                changes.removed.append(doc_id)
+                log(f"   {source_name}: removed {doc_id}")
+        corpus.save()
 
     # Documents of sources that are no longer in the registry are removed.
     registered = {s.name for s in registry.sources}
