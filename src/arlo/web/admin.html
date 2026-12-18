@@ -122,7 +122,7 @@ async function loadSources() {
   // What a source points at (repo, Confluence spaces and pages, single links): one or two inline;
   // Confluence and the links source, which grow, in a section opened on demand (closed by default).
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const linkItem = l => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`;
+  const linkItem = l => `<a href="${esc(l.url)}" title="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`;
   const linkInfo = l => {
     const bits = [];
     if (l.kind === "space") bits.push(l.scope === "all pages" ? `includes all ${plural(l.pages ?? 0, "page")}` : `${plural(l.pages ?? 0, "page")}, filtered`);
@@ -130,8 +130,7 @@ async function loadSources() {
     if (l.approved) bits.push("approved on this page");
     if (l.kind === "link") bits.push(l.internal ? "internal" : "public");
     return `${bits.length ? ` <span class="muted">(${bits.map(esc).join(", ")})</span>` : ""}${
-      l.note ? `<div class="muted">${esc(l.note)}</div>` : ""}${
-      l.label !== l.url ? `<div class="muted url">${esc(l.url)}</div>` : ""}`;
+      l.note ? `<div class="muted">${esc(l.note)}</div>` : ""}`;  // the URL: on the link (and its tooltip)
   };
   const summary = ls => {
     const n = {};
